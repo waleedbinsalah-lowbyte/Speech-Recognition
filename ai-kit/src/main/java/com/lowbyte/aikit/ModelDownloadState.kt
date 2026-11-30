@@ -23,6 +23,12 @@ public sealed interface ModelDownloadState {
     public data class Retrying(val attempt: Int, val maxAttempts: Int, val delayMs: Long, val cause: Throwable) :
         ModelDownloadState
 
+    /**
+     * Paused until the user agrees, for example to download a large file over mobile data.
+     * Only used by delivery through Google Play (`PlayModelDelivery.showConfirmation`).
+     */
+    public data object WaitingForConfirmation : ModelDownloadState
+
     /** All bytes are on the phone and the checksum is being checked. */
     public data object Verifying : ModelDownloadState
 

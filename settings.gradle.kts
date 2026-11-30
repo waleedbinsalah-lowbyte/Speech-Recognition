@@ -25,3 +25,5 @@ dependencyResolutionManagement {
 rootProject.name = "AiKit"
 include(":ai-kit")
 include(":sample")
+include(":whisper_base")      // Play Asset Delivery pack with the model (used by :sample)
+include(":ai-kit-play")      // optional add-on: get models from Play Asset Delivery

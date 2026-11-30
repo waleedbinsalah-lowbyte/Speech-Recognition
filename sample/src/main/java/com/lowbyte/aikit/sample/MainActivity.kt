@@ -31,6 +31,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import com.lowbyte.aikit.AiKit
@@ -41,13 +42,15 @@ import com.lowbyte.aikit.ModelDownloadState
 import com.lowbyte.aikit.TranscribeOptions
 import com.lowbyte.aikit.TranscriptionState
 import com.lowbyte.aikit.WhisperModel
+import com.lowbyte.aikit.play.PlayModelDelivery
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 /**
  * Test screen for the AI module:
- * 1. Download the Whisper model (or import a .bin file from the phone as a fallback).
+ * 1. Get the Whisper model from Google Play Asset Delivery (over HTTP when not installed from Play),
+ *    or import a .bin file from the phone as a fallback.
  *    Transcribe also downloads it first if it is still missing.
  * 2. Pick a WAV file.
  * 3. Transcribe and see each word with its timing.
@@ -57,13 +60,14 @@ class MainActivity : ComponentActivity() {
     private val aiKit by lazy {
         AiKit.create(this, AiKitConfig(model = WhisperModel.BASE))
     }
+    private val delivery by lazy { PlayModelDelivery(this, aiKit) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
             MaterialTheme(colorScheme = darkColorScheme()) {
-                Surface(Modifier.fillMaxSize()) { SampleScreen(aiKit) }
+                Surface(Modifier.fillMaxSize()) { SampleScreen(aiKit, delivery) }
             }
         }
     }
@@ -83,7 +87,8 @@ private val languages = listOf(
 )
 
 @Composable
-private fun SampleScreen(aiKit: AiKit) {
+private fun SampleScreen(aiKit: AiKit, delivery: PlayModelDelivery) {
+    val activity = LocalContext.current as ComponentActivity
     val scope = rememberCoroutineScope()
     val model = aiKit.config.model
 
@@ -102,7 +107,7 @@ private fun SampleScreen(aiKit: AiKit) {
     suspend fun ensureModel(): Boolean {
         if (aiKit.models.isInstalled(model)) return true
         return try {
-            aiKit.models.ensureInstalled(model).collect { state ->
+            delivery.ensureInstalled(model).collect { state ->
                 when (state) {
                     is ModelDownloadState.Downloading -> {
                         downloadProgress = state.fraction ?: 0f
@@ -112,6 +117,10 @@ private fun SampleScreen(aiKit: AiKit) {
                     }
                     is ModelDownloadState.Retrying ->
                         status = "Network problem, retrying in ${state.delayMs / 1000} s (${state.attempt}/${state.maxAttempts})"
+                    ModelDownloadState.WaitingForConfirmation -> {
+                        status = "Waiting for your OK to download over mobile data"
+                        delivery.showConfirmation(activity)
+                    }
                     ModelDownloadState.Verifying -> status = "Checking model..."
                     is ModelDownloadState.Installed -> {
                         modelReady = true

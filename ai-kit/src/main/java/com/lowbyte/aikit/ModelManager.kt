@@ -90,6 +90,47 @@ public class ModelManager internal constructor(
     }.flowOn(Dispatchers.IO)
 
     /**
+     * Installs [model] from a file that is already on the phone, for example one delivered by
+     * Google Play Asset Delivery. The file is copied (the source is left alone) and checked against
+     * [sha256] and the size of the published file. Pass `sha256 = null` to check only the header.
+     */
+    public suspend fun installFromFile(
+        model: WhisperModel,
+        source: File,
+        sha256: String? = model.sha256,
+    ): File = withContext(Dispatchers.IO) {
+        locks.getValue(model).withLock {
+            dir.mkdirs()
+            if (dir.usableSpace < source.length() + SPACE_MARGIN_BYTES) {
+                throw AiKitException.NotEnoughStorage(
+                    "Need about ${(source.length() + SPACE_MARGIN_BYTES) / (1024 * 1024)} MB free to install ${model.fileName}",
+                )
+            }
+            val target = fileFor(model)
+            val temp = File(dir, "${model.fileName}.import")
+            try {
+                source.inputStream().use { input -> temp.outputStream().use { input.copyTo(it, bufferSize = 1 shl 16) } }
+                if (sha256 != null) {
+                    if (temp.length() != model.sizeBytes && sha256 == model.sha256) {
+                        throw AiKitException.ModelLoadFailed(model)
+                    }
+                    val actual = ModelDownloader.sha256(temp)
+                    if (!actual.equals(sha256, ignoreCase = true)) {
+                        throw AiKitException.ChecksumMismatch(model, sha256.lowercase(), actual)
+                    }
+                }
+                if (!ModelDownloader.looksLikeWhisperModel(temp)) throw AiKitException.ModelLoadFailed(model)
+                if (target.exists()) target.delete()
+                if (!temp.renameTo(target)) throw IOException("Could not move model into place")
+                ModelDownloader.partFileFor(target).delete()
+                target
+            } finally {
+                temp.delete()
+            }
+        }
+    }
+
+    /**
      * Copies a model file (for example picked with the system file picker) into the SDK's folder.
      * Checks that it really is a whisper.cpp model before keeping it.
      */

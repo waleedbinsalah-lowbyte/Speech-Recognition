@@ -9,6 +9,8 @@ Whisper speech recognition running on the phone, with word timings.
 | --- | --- |
 | `:ai-kit` | The SDK (Android library). Kotlin API plus whisper.cpp built with the NDK. |
 | `:sample` | A small test app: download (or import) a model, pick a WAV file, transcribe. |
+| `:ai-kit-play` | Optional add-on: gets models through Google Play Asset Delivery. |
+| `:whisper_base` | Play asset pack (on-demand) holding `ggml-base-q5_1.bin`, used by `:sample`. |
 | `third_party/whisper.cpp` | whisper.cpp v1.9.6 (MIT), vendored. See `VENDORED.md`. |
 
 ## Try it
@@ -63,6 +65,38 @@ aiKit.transcriber
 - The library manifest adds the `INTERNET` permission.
 - The download runs in the caller's coroutine, so it stops if the screen's scope ends. A background
   WorkManager download is still on the week 4 list.
+
+### Model delivery through Google Play (Play Asset Delivery)
+
+For apps on Google Play, ship the model as an on-demand asset pack so it is not part of the install
+and Play downloads it on first use, also in the background:
+
+1. Add an asset pack module like `whisper_base/` (plugin `com.android.asset-pack`, delivery
+   `on-demand`, the model file in `src/main/assets/`) and list it in the app:
+   `android { assetPacks += listOf(":whisper_base") }`. Here the file is not in git: the
+   `fetchWhisperModel` task downloads it at build time and checks its SHA-256.
+2. Depend on `:ai-kit-play` and use it instead of `models.ensureInstalled()`:
+
+```kotlin
+val delivery = PlayModelDelivery(context, aiKit)
+delivery.ensureInstalled().collect { state -> /* same ModelDownloadState values */ }
+// On ModelDownloadState.WaitingForConfirmation: delivery.showConfirmation(activity)
+```
+
+`PlayModelDelivery` copies the model into AiKit's folder, checks it, and removes the pack so the
+model is stored once. When the app was not installed from Play (Android Studio runs, sideloaded
+APKs) it uses the HTTP download above instead.
+
+Test the Play path on a phone with bundletool's local testing:
+
+```
+./gradlew :sample:bundleDebug
+bundletool build-apks --bundle=sample/build/outputs/bundle/debug/sample-debug.aab \
+    --output=sample.apks --local-testing --connected-device
+bundletool install-apks --apks=sample.apks
+```
+
+A normal Run from Android Studio installs a plain APK, which takes the HTTP path.
 
 Cancel the collecting coroutine to stop a transcription. Errors are `AiKitException` subclasses.
 

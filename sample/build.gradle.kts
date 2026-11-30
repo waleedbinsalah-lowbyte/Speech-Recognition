@@ -24,10 +24,15 @@ android {
     buildFeatures {
         compose = true
     }
+    // The Whisper model as an on-demand Play asset pack (only in app bundles, not in plain APKs).
+    assetPacks += listOf(":whisper_base")
 }
 
+// Puts the model file into the asset pack before building.
+tasks.named("preBuild") { dependsOn(":whisper_base:fetchWhisperModel") }
+
 dependencies {
-    implementation(project(":ai-kit"))
+    implementation(project(":ai-kit-play"))
 
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.activity.compose)

@@ -47,7 +47,20 @@ import com.lowbyte.aikit.Language
 import com.lowbyte.aikit.ModelDownloadState
 import com.lowbyte.aikit.TranscribeOptions
 import com.lowbyte.aikit.TranscriptionState
+import com.lowbyte.aikit.Transcript
 import com.lowbyte.aikit.WhisperModel
+import com.lowbyte.aikit.toSrt
+import androidx.annotation.OptIn
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.PlayerView
+import java.io.File
 import com.lowbyte.aikit.play.PlayModelDelivery
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -97,6 +110,7 @@ private fun SampleScreen(aiKit: AiKit, delivery: PlayModelDelivery) {
     var status by remember { mutableStateOf("") }
     var progress by remember { mutableStateOf<Float?>(null) }
     var output by remember { mutableStateOf("") }
+    var result by remember { mutableStateOf<Transcript?>(null) }
     var job by remember { mutableStateOf<Job?>(null) }
     var running by remember { mutableStateOf(false) }
     var downloadJob by remember { mutableStateOf<Job?>(null) }
@@ -152,8 +166,19 @@ private fun SampleScreen(aiKit: AiKit, delivery: PlayModelDelivery) {
             }
         }
     }
+    val saveSrt = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/x-subrip")) { uri ->
+        val t = result
+        if (uri == null || t == null) return@rememberLauncherForActivityResult
+        status = try {
+            activity.contentResolver.openOutputStream(uri)!!.use { it.write(t.toSrt().toByteArray()) }
+            "Subtitles saved"
+        } catch (e: Exception) {
+            "Could not save subtitles: ${e.message}"
+        }
+    }
     val pickAudio = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         audioUri = uri
+        result = null
     }
 
     Column(
@@ -214,6 +239,7 @@ private fun SampleScreen(aiKit: AiKit, delivery: PlayModelDelivery) {
                     return@Button
                 }
                 output = ""
+                result = null
                 val started = System.currentTimeMillis()
                 running = true
                 job = scope.launch {
@@ -237,6 +263,7 @@ private fun SampleScreen(aiKit: AiKit, delivery: PlayModelDelivery) {
                                     }
                                     is TranscriptionState.Completed -> {
                                         val t = state.transcript
+                                        result = t
                                         val secs = (System.currentTimeMillis() - started) / 1000.0
                                         status = "Done in %.1f s for %.1f s of audio (language: %s)"
                                             .format(secs, t.durationMs / 1000.0, t.language.code)
@@ -267,6 +294,14 @@ private fun SampleScreen(aiKit: AiKit, delivery: PlayModelDelivery) {
 
         progress?.let { LinearProgressIndicator(progress = { it }, modifier = Modifier.fillMaxWidth()) }
         if (status.isNotEmpty()) Text(status, style = MaterialTheme.typography.bodyMedium)
+        val finished = result
+        if (finished != null && audioUri != null) {
+            SubtitledPlayer(audioUri!!, finished)
+            OutlinedButton(
+                onClick = { saveSrt.launch("subtitles-${finished.language.code}.srt") },
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text("Save subtitles (.srt)") }
+        }
         if (output.isNotEmpty()) {
             Text(output, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
         }
@@ -330,3 +365,36 @@ private fun label(lang: Language): String =
 private fun inputFor(context: android.content.Context, uri: Uri): AudioInput =
     if (context.contentResolver.getType(uri)?.startsWith("video/") == true) AudioInput.VideoUri(uri)
     else AudioInput.AudioUri(uri)
+
+/**
+ * Plays [uri] with Media3 ExoPlayer and shows [transcript] as subtitles, synced to playback.
+ * The transcript is handed to the player as an SRT side-loaded subtitle track.
+ */
+@OptIn(UnstableApi::class)
+@Composable
+private fun SubtitledPlayer(uri: Uri, transcript: Transcript) {
+    val context = LocalContext.current
+    val player = remember(uri, transcript) {
+        val srt = File(context.cacheDir, "subtitles-${System.nanoTime()}.srt").apply { writeText(transcript.toSrt()) }
+        val language = transcript.language.code.takeIf { it != "auto" }
+        val subtitles = MediaItem.SubtitleConfiguration.Builder(Uri.fromFile(srt))
+            .setMimeType(MimeTypes.APPLICATION_SUBRIP)
+            .setLanguage(language)
+            .setLabel("AiKit")
+            .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
+            .build()
+        ExoPlayer.Builder(context).build().apply {
+            trackSelectionParameters = trackSelectionParameters.buildUpon()
+                .setPreferredTextLanguage(language)
+                .build()
+            setMediaItem(MediaItem.Builder().setUri(uri).setSubtitleConfigurations(listOf(subtitles)).build())
+            prepare()
+        }
+    }
+    DisposableEffect(player) { onDispose { player.release() } }
+    AndroidView(
+        factory = { PlayerView(it).apply { setShowSubtitleButton(true) } },
+        update = { it.player = player },
+        modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f),
+    )
+}

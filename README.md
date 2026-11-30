@@ -81,6 +81,13 @@ found in the first piece with speech is kept for the rest.
 
 On-phone decoder tests: `./gradlew :ai-kit:connectedDebugAndroidTest` (needs a connected phone).
 
+### Subtitles
+
+`transcript.captions()` splits the words into readable subtitle lines (new line at sentence ends,
+pauses, or 42 characters; at most 5 s each). `transcript.toSrt()` and `transcript.toWebVtt()` give
+ready subtitle files. The sample app plays the picked video with Media3 ExoPlayer, shows the
+transcript as subtitles (a side-loaded SRT track), and can save the `.srt`.
+
 ### Model download
 
 - Source: `AiKitConfig.modelBaseUrl` + file name. The default is

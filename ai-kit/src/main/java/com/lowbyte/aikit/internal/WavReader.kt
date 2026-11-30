@@ -10,7 +10,7 @@ import java.nio.ByteOrder
  * Reads a WAV file into mono 16 kHz float samples, the format Whisper needs.
  * Supports PCM 16-bit, PCM 24/32-bit and 32-bit float, any channel count and sample rate.
  *
- * Week 2 replaces this for video with a MediaCodec decoder; WAV stays for tests.
+ * Other formats (and the audio of videos) go through [MediaAudioDecoder].
  */
 internal object WavReader {
 

@@ -52,7 +52,7 @@ import kotlinx.coroutines.launch
  * 1. Get the Whisper model from Google Play Asset Delivery (over HTTP when not installed from Play),
  *    or import a .bin file from the phone as a fallback.
  *    Transcribe also downloads it first if it is still missing.
- * 2. Pick a WAV file.
+ * 2. Pick an audio file (MP3, M4A, OGG, Opus, FLAC, WAV, ...).
  * 3. Transcribe and see each word with its timing.
  */
 class MainActivity : ComponentActivity() {
@@ -93,7 +93,7 @@ private fun SampleScreen(aiKit: AiKit, delivery: PlayModelDelivery) {
     val model = aiKit.config.model
 
     var modelReady by remember { mutableStateOf(aiKit.models.isInstalled(model)) }
-    var wavUri by remember { mutableStateOf<Uri?>(null) }
+    var audioUri by remember { mutableStateOf<Uri?>(null) }
     var language by remember { mutableStateOf(Language.AUTO) }
     var status by remember { mutableStateOf("") }
     var progress by remember { mutableStateOf<Float?>(null) }
@@ -153,8 +153,8 @@ private fun SampleScreen(aiKit: AiKit, delivery: PlayModelDelivery) {
             }
         }
     }
-    val pickWav = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        wavUri = uri
+    val pickAudio = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        audioUri = uri
     }
 
     Column(
@@ -200,8 +200,8 @@ private fun SampleScreen(aiKit: AiKit, delivery: PlayModelDelivery) {
                 Text("Or import ${model.fileName} from the phone")
             }
         }
-        OutlinedButton(onClick = { pickWav.launch(arrayOf("audio/*")) }, modifier = Modifier.fillMaxWidth()) {
-            Text(if (wavUri == null) "2. Pick a WAV file" else "2. WAV picked (tap to change)")
+        OutlinedButton(onClick = { pickAudio.launch(arrayOf("audio/*", "application/ogg")) }, modifier = Modifier.fillMaxWidth()) {
+            Text(if (audioUri == null) "2. Pick an audio file" else "2. Audio picked (tap to change)")
         }
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -211,7 +211,7 @@ private fun SampleScreen(aiKit: AiKit, delivery: PlayModelDelivery) {
         }
 
         Button(
-            enabled = wavUri != null && downloadJob == null,
+            enabled = audioUri != null && downloadJob == null,
             modifier = Modifier.fillMaxWidth(),
             onClick = {
                 if (running) {
@@ -226,11 +226,14 @@ private fun SampleScreen(aiKit: AiKit, delivery: PlayModelDelivery) {
                         // First use: fetch the model before transcribing.
                         if (!ensureModel()) return@launch
                         aiKit.transcriber
-                            .transcribe(AudioInput.WavUri(wavUri!!), TranscribeOptions(language = language))
+                            .transcribe(AudioInput.AudioUri(audioUri!!), TranscribeOptions(language = language))
                             .collect { state ->
                                 when (state) {
                                     is TranscriptionState.Progress -> {
-                                        status = "${state.stage}  ${state.percent}%"
+                                        status = when (state.stage) {
+                                            TranscriptionState.Stage.READING_AUDIO -> "Decoding audio  ${state.percent}%"
+                                            else -> "${state.stage}  ${state.percent}%"
+                                        }
                                         progress = state.percent / 100f
                                     }
                                     is TranscriptionState.Completed -> {

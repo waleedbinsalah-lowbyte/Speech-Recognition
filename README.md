@@ -8,7 +8,7 @@ Whisper speech recognition running on the phone, with word timings.
 | Module | What it is |
 | --- | --- |
 | `:ai-kit` | The SDK (Android library). Kotlin API plus whisper.cpp built with the NDK. |
-| `:sample` | A small test app: download (or import) a model, pick a WAV file, transcribe. |
+| `:sample` | A small test app: download (or import) a model, pick an audio file, transcribe. |
 | `:ai-kit-play` | Optional add-on: gets models through Google Play Asset Delivery. |
 | `:whisper_base` | Play asset pack (on-demand) holding `ggml-base-q5_1.bin`, used by `:sample`. |
 | `third_party/whisper.cpp` | whisper.cpp v1.9.6 (MIT), vendored. See `VENDORED.md`. |
@@ -18,7 +18,7 @@ Whisper speech recognition running on the phone, with word timings.
 1. Open this folder in Android Studio and let Gradle sync. The NDK and CMake 3.22.1 are installed
    from the SDK Manager if missing. The first native build takes a few minutes.
 2. Run `:sample` on a real phone (arm64). In the app: tap Download model (57 MB) or just
-   pick a WAV file and tap Transcribe, which downloads the model first. Pausing keeps the bytes
+   pick an audio file and tap Transcribe, which downloads the model first. Pausing keeps the bytes
    already downloaded. Without network, import `ggml-base-q5_1.bin` from
    https://huggingface.co/ggerganov/whisper.cpp/tree/main by hand instead.
 
@@ -41,7 +41,7 @@ aiKit.models.ensureInstalled().collect { state ->
 // Or, offline: aiKit.models.importModel(WhisperModel.BASE, uri)
 
 aiKit.transcriber
-    .transcribe(AudioInput.WavFile(file), TranscribeOptions(language = Language.URDU))
+    .transcribe(AudioInput.AudioFile(file), TranscribeOptions(language = Language.URDU))
     .collect { state ->
         when (state) {
             is TranscriptionState.Progress -> showProgress(state.percent)
@@ -49,6 +49,17 @@ aiKit.transcriber
         }
     }
 ```
+
+### Audio formats
+
+`AudioInput.AudioFile(file)` and `AudioInput.AudioUri(uri)` take any audio the phone can decode:
+MP3, M4A/AAC, OGG (Vorbis and Opus), FLAC, WAV, AMR/3GP and more. The first audio track is decoded
+with MediaExtractor + MediaCodec, mixed to mono and converted to 16 kHz while decoding, so only the
+16 kHz result is held in memory. WAV files go through the built-in WAV reader (also float and
+24-bit WAV). The same decoder takes the audio track of video files (MP4, MKV, WebM).
+`TranscriptionState.Progress` with stage `READING_AUDIO` reports decoding progress.
+
+On-phone decoder tests: `./gradlew :ai-kit:connectedDebugAndroidTest` (needs a connected phone).
 
 ### Model download
 
@@ -106,7 +117,7 @@ Everything in `com.lowbyte.aikit.internal` is private to the SDK.
 
 ## Next (from the build plan)
 
-- Week 2: decode audio from video files with MediaExtractor + MediaCodec, 30 s chunks.
+- Week 2: audio formats done (MediaExtractor + MediaCodec). Next: video files in the API and sample, 30 s chunks.
 - Week 3: better word timing, language checks, chunk progress.
 - Week 4: move the model download (done, in-app) to WorkManager so it survives leaving the app.
 - Week 5: speed tuning on a low-end phone, error handling, connect to VideoEditor.

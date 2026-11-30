@@ -32,3 +32,6 @@ output-metadata.json
 *.gguf
 ggml-*.bin
 models/
+
+# Extra local test audio for MediaAudioDecoderTest.extraFilesDecode (not committed)
+ai-kit/src/androidTest/assets/audio/extra/

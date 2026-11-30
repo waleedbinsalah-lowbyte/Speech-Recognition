@@ -10,17 +10,21 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
@@ -33,6 +37,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.unit.dp
 import com.lowbyte.aikit.AiKit
 import com.lowbyte.aikit.AiKitConfig
@@ -78,13 +84,6 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private val languages = listOf(
-    "Auto" to Language.AUTO,
-    "English" to Language.ENGLISH,
-    "Urdu" to Language.URDU,
-    "Arabic" to Language.ARABIC,
-    "Hindi" to Language.HINDI,
-)
 
 @Composable
 private fun SampleScreen(aiKit: AiKit, delivery: PlayModelDelivery) {
@@ -204,11 +203,7 @@ private fun SampleScreen(aiKit: AiKit, delivery: PlayModelDelivery) {
             Text(if (audioUri == null) "2. Pick an audio file" else "2. Audio picked (tap to change)")
         }
 
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            languages.forEach { (label, lang) ->
-                FilterChip(selected = language == lang, onClick = { language = lang }, label = { Text(label) })
-            }
-        }
+        LanguagePicker(selected = language, onSelected = { language = it })
 
         Button(
             enabled = audioUri != null && downloadJob == null,
@@ -274,3 +269,55 @@ private fun SampleScreen(aiKit: AiKit, delivery: PlayModelDelivery) {
         Text("Native: ${remember { AiKit.systemInfo() }}", style = MaterialTheme.typography.labelSmall)
     }
 }
+
+/** Button showing the chosen language. Opens a list of all Whisper languages with a search box on top. */
+@Composable
+private fun LanguagePicker(selected: Language, onSelected: (Language) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    OutlinedButton(onClick = { open = true }, modifier = Modifier.fillMaxWidth()) {
+        Text("Language: ${label(selected)}  ▾")
+    }
+    if (!open) return
+
+    var query by remember { mutableStateOf("") }
+    val options = remember(query) {
+        (listOf(Language.AUTO) + Language.allSortedByName).filter { it.matches(query) }
+    }
+    Dialog(onDismissRequest = { open = false }) {
+        Surface(shape = MaterialTheme.shapes.large, modifier = Modifier.fillMaxWidth().fillMaxHeight(0.8f)) {
+            Column(Modifier.padding(16.dp)) {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    singleLine = true,
+                    placeholder = { Text("Search ${Language.all.size} languages") },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (options.isEmpty()) {
+                    Text("No language matches \"$query\"", Modifier.padding(top = 16.dp))
+                }
+                LazyColumn(Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                    items(options, key = { it.code }) { lang ->
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clickable { onSelected(lang); open = false }
+                                .padding(vertical = 12.dp, horizontal = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                label(lang),
+                                fontWeight = if (lang == selected) FontWeight.Bold else FontWeight.Normal,
+                            )
+                            Text(lang.code, style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** "Urdu (اردو)", or just "English" when the two names are the same. */
+private fun label(lang: Language): String =
+    if (lang.nativeName == lang.englishName) lang.englishName else "${lang.englishName} (${lang.nativeName})"

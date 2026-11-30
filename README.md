@@ -50,6 +50,13 @@ aiKit.transcriber
     }
 ```
 
+### Languages
+
+`Language.all` lists all 100 languages Whisper supports, each with `code`, `englishName` and
+`nativeName` (from the phone's locale data, for example "اردو"). `Language.AUTO` detects the language.
+`Language.allSortedByName` and `language.matches(query)` make a searchable picker easy; the sample
+app has one.
+
 ### Audio formats
 
 `AudioInput.AudioFile(file)` and `AudioInput.AudioUri(uri)` take any audio the phone can decode:

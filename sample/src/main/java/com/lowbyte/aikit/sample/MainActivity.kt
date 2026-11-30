@@ -58,7 +58,7 @@ import kotlinx.coroutines.launch
  * 1. Get the Whisper model from Google Play Asset Delivery (over HTTP when not installed from Play),
  *    or import a .bin file from the phone as a fallback.
  *    Transcribe also downloads it first if it is still missing.
- * 2. Pick an audio file (MP3, M4A, OGG, Opus, FLAC, WAV, ...).
+ * 2. Pick an audio file (MP3, M4A, OGG, Opus, FLAC, WAV, ...) or a video (MP4, MKV, WebM, 3GP, ...).
  * 3. Transcribe and see each word with its timing.
  */
 class MainActivity : ComponentActivity() {
@@ -199,8 +199,8 @@ private fun SampleScreen(aiKit: AiKit, delivery: PlayModelDelivery) {
                 Text("Or import ${model.fileName} from the phone")
             }
         }
-        OutlinedButton(onClick = { pickAudio.launch(arrayOf("audio/*", "application/ogg")) }, modifier = Modifier.fillMaxWidth()) {
-            Text(if (audioUri == null) "2. Pick an audio file" else "2. Audio picked (tap to change)")
+        OutlinedButton(onClick = { pickAudio.launch(arrayOf("audio/*", "video/*", "application/ogg")) }, modifier = Modifier.fillMaxWidth()) {
+            Text(if (audioUri == null) "2. Pick an audio or video file" else "2. File picked (tap to change)")
         }
 
         LanguagePicker(selected = language, onSelected = { language = it })
@@ -221,7 +221,7 @@ private fun SampleScreen(aiKit: AiKit, delivery: PlayModelDelivery) {
                         // First use: fetch the model before transcribing.
                         if (!ensureModel()) return@launch
                         aiKit.transcriber
-                            .transcribe(AudioInput.AudioUri(audioUri!!), TranscribeOptions(language = language))
+                            .transcribe(inputFor(activity, audioUri!!), TranscribeOptions(language = language))
                             .collect { state ->
                                 when (state) {
                                     is TranscriptionState.Progress -> {
@@ -230,6 +230,10 @@ private fun SampleScreen(aiKit: AiKit, delivery: PlayModelDelivery) {
                                             else -> "${state.stage}  ${state.percent}%"
                                         }
                                         progress = state.percent / 100f
+                                    }
+                                    is TranscriptionState.Partial -> {
+                                        val t = state.transcript
+                                        output = "So far (%.0f s):\n%s".format(t.durationMs / 1000.0, t.text)
                                     }
                                     is TranscriptionState.Completed -> {
                                         val t = state.transcript
@@ -321,3 +325,8 @@ private fun LanguagePicker(selected: Language, onSelected: (Language) -> Unit) {
 /** "Urdu (اردو)", or just "English" when the two names are the same. */
 private fun label(lang: Language): String =
     if (lang.nativeName == lang.englishName) lang.englishName else "${lang.englishName} (${lang.nativeName})"
+
+/** Videos and audio go through the same decoder; the type only makes the intent clear. */
+private fun inputFor(context: android.content.Context, uri: Uri): AudioInput =
+    if (context.contentResolver.getType(uri)?.startsWith("video/") == true) AudioInput.VideoUri(uri)
+    else AudioInput.AudioUri(uri)

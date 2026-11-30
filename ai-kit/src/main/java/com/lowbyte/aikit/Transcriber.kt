@@ -3,22 +3,30 @@ package com.lowbyte.aikit
 import android.content.Context
 import com.lowbyte.aikit.TranscriptionState.Progress
 import com.lowbyte.aikit.TranscriptionState.Stage
+import com.lowbyte.aikit.internal.AudioChunker
 import com.lowbyte.aikit.internal.MediaAudioDecoder
 import com.lowbyte.aikit.internal.WavReader
 import com.lowbyte.aikit.internal.WhisperEngine
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.trySendBlocking
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.isActive
-import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Turns speech into text with word timings, on the phone.
+ *
+ * Audio and videos of any length are decoded and recognised in pieces of up to 30 seconds,
+ * cut at quiet moments. Decoding the next piece runs while the current one is recognised,
+ * and memory stays at a few pieces whatever the length.
  *
  * Collect the returned flow to start. Cancel the collecting coroutine to stop early.
  */
@@ -29,6 +37,11 @@ public class Transcriber internal constructor(
     private val engine: WhisperEngine,
 ) {
 
+    /**
+     * Emits [TranscriptionState.Progress] (0..100 for the whole file), a
+     * [TranscriptionState.Partial] after each piece with the text so far, and finally
+     * [TranscriptionState.Completed].
+     */
     public fun transcribe(
         input: AudioInput,
         options: TranscribeOptions = TranscribeOptions(),
@@ -38,15 +51,33 @@ public class Transcriber internal constructor(
 
         send(Progress(Stage.LOADING_MODEL, 0))
         withContext(Dispatchers.IO) { engine.load(models.fileFor(model), model) }
-
         send(Progress(Stage.READING_AUDIO, 0))
-        val samples = withContext(Dispatchers.IO) {
+
+        // Decoder -> chunks. Capacity 1 keeps memory to about three chunks.
+        val chunks = Channel<AudioChunker.Chunk>(capacity = 1)
+        val durationMs = AtomicLong(-1L)
+        val decodedMs = AtomicLong(0L)
+        val producer = launch(Dispatchers.IO) {
             val job = currentCoroutineContext()
-            readSamples(input, checkCancelled = { job.ensureActive() }) { percent ->
-                trySend(Progress(Stage.READING_AUDIO, percent))
+            try {
+                val chunker = AudioChunker { chunk ->
+                    chunks.trySendBlocking(chunk).getOrThrow()
+                }
+                readSamples(
+                    input,
+                    checkCancelled = { job.ensureActive() },
+                    onDurationMs = { durationMs.set(it) },
+                ) { samples, n ->
+                    chunker.push(samples, n)
+                    decodedMs.set(chunker.received * 1000 / AudioChunker.RATE)
+                }
+                chunker.finish()
+                chunks.close()
+            } catch (e: Throwable) {
+                chunks.close(e)
+                throw e
             }
         }
-        if (samples.isEmpty()) throw AiKitException.AudioUnreadable("The audio is empty")
 
         // The native call blocks and cannot see coroutine cancellation, so this child
         // tells the engine to stop as soon as the collector is cancelled.
@@ -59,36 +90,101 @@ public class Transcriber internal constructor(
             }
         }
 
+        // Read by the progress poller while the loop below runs on another thread.
+        val doneMs = AtomicLong(0L)
+        val currentMs = AtomicLong(0L) // length of the piece being recognised, 0 between pieces
+        fun overallPercent(): Int {
+            val done = doneMs.get()
+            val current = currentMs.get()
+            val total = durationMs.get().takeIf { it > 0 } ?: maxOf(decodedMs.get(), done + current, 1L)
+            val inChunk = current * engine.progress() / 100
+            return ((done + inChunk) * 100 / total).toInt().coerceIn(0, 99)
+        }
         val poller = launch {
             while (isActive) {
-                send(Progress(Stage.RECOGNIZING, engine.progress()))
+                if (currentMs.get() > 0 || doneMs.get() > 0) {
+                    send(Progress(Stage.RECOGNIZING, overallPercent()))
+                } else {
+                    val total = durationMs.get()
+                    val percent = if (total > 0) (decodedMs.get() * 100 / total).toInt().coerceIn(0, 99) else 0
+                    send(Progress(Stage.READING_AUDIO, percent))
+                }
                 delay(PROGRESS_INTERVAL_MS)
             }
         }
-        val transcript = try {
-            withContext(Dispatchers.Default) { engine.transcribe(samples, options, threadCount()) }
+
+        val segments = ArrayList<Segment>()
+        var language = options.language
+        var detected: Language? = null
+        try {
+            for (chunk in chunks) {
+                currentMs.set(chunk.durationMs)
+                val part = withContext(Dispatchers.Default) {
+                    engine.transcribe(chunk.samples, options.copy(language = language), threadCount())
+                }
+                segments += part.segments.map { it.shiftedBy(chunk.startMs) }
+                if (detected == null && part.text.isNotBlank()) {
+                    detected = part.language
+                    // Keep later pieces in the language found in the first piece with speech.
+                    if (options.language == Language.AUTO) language = part.language
+                }
+                doneMs.addAndGet(chunk.durationMs)
+                currentMs.set(0)
+                send(TranscriptionState.Partial(transcriptOf(segments, detected ?: part.language, doneMs.get())))
+            }
         } finally {
             finished = true
             poller.cancel()
             canceller.cancel()
+            producer.cancel()
+            chunks.cancel() // wakes the decoder if it is waiting to hand over a piece
         }
+        producer.join()
+        if (doneMs.get() == 0L) throw AiKitException.AudioUnreadable("The audio is empty")
+
         send(Progress(Stage.RECOGNIZING, 100))
-        send(TranscriptionState.Completed(transcript))
+        val finalLanguage = detected ?: if (options.language != Language.AUTO) options.language else Language.AUTO
+        send(TranscriptionState.Completed(transcriptOf(segments, finalLanguage, doneMs.get())))
     }
 
-    private fun readSamples(input: AudioInput, checkCancelled: () -> Unit, onProgress: (Int) -> Unit): FloatArray = when (input) {
-        is AudioInput.AudioFile ->
-            if (isWav { input.file.inputStream() }) input.file.inputStream().use { WavReader.read(it) }
-            else MediaAudioDecoder.decode({ it.setDataSource(input.file.absolutePath) }, checkCancelled, onProgress)
-        is AudioInput.AudioUri ->
-            if (isWav { openUri(input.uri) }) openUri(input.uri).use { WavReader.read(it) }
-            else MediaAudioDecoder.decode({ it.setDataSource(context, input.uri, null) }, checkCancelled, onProgress)
-        is AudioInput.Pcm16k -> input.samples
-        is AudioInput.WavFile -> input.file.inputStream().use { WavReader.read(it) }
-        is AudioInput.WavUri -> {
-            val stream = context.contentResolver.openInputStream(input.uri)
-                ?: throw AiKitException.AudioUnreadable("Cannot open ${input.uri}")
-            stream.use { WavReader.read(it) }
+    private fun transcriptOf(segments: List<Segment>, language: Language, durationMs: Long) =
+        Transcript(language = language, durationMs = durationMs, segments = segments.toList())
+
+    private fun Segment.shiftedBy(ms: Long): Segment = if (ms == 0L) this else copy(
+        startMs = startMs + ms,
+        endMs = endMs + ms,
+        words = words.map { it.copy(startMs = it.startMs + ms, endMs = it.endMs + ms) },
+    )
+
+    /** Feeds 16 kHz mono samples of [input] to [sink], piece by piece where the format allows. */
+    private fun readSamples(
+        input: AudioInput,
+        checkCancelled: () -> Unit,
+        onDurationMs: (Long) -> Unit,
+        sink: (FloatArray, Int) -> Unit,
+    ) {
+        fun whole(samples: FloatArray) {
+            onDurationMs(samples.size * 1000L / AudioChunker.RATE)
+            sink(samples, samples.size)
+        }
+        fun media(file: java.io.File) = MediaAudioDecoder.decodeStreaming(
+            { it.setDataSource(file.absolutePath) }, checkCancelled, onDurationMs = onDurationMs, sink = sink,
+        )
+        fun media(uri: android.net.Uri) = MediaAudioDecoder.decodeStreaming(
+            { it.setDataSource(context, uri, null) }, checkCancelled, onDurationMs = onDurationMs, sink = sink,
+        )
+        when (input) {
+            is AudioInput.AudioFile ->
+                if (isWav { input.file.inputStream() }) whole(input.file.inputStream().use { WavReader.read(it) })
+                else media(input.file)
+            is AudioInput.AudioUri ->
+                if (isWav { openUri(input.uri) }) whole(openUri(input.uri).use { WavReader.read(it) })
+                else media(input.uri)
+            is AudioInput.VideoFile -> media(input.file)
+            is AudioInput.VideoUri -> media(input.uri)
+            is AudioInput.Pcm16k -> whole(input.samples)
+            is AudioInput.WavFile -> whole(input.file.inputStream().use { WavReader.read(it) })
+            is AudioInput.WavUri -> whole(openUri(input.uri).use { WavReader.read(it) })
         }
     }
 

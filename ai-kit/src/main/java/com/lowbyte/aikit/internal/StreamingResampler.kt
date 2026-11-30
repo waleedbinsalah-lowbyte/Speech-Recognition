@@ -43,6 +43,18 @@ internal class StreamingResampler(fromRate: Int, private val toRate: Int) {
 
     /** All output samples. Call once, after the last [push]. */
     fun finish(): FloatArray {
+        flushTail()
+        return out.copyOf(size)
+    }
+
+    /** Hands the output produced since the last call to [sink] and forgets it, to keep memory low. */
+    fun drain(sink: (FloatArray, Int) -> Unit) {
+        if (size > 0) sink(out, size)
+        size = 0
+    }
+
+    /** Call once at the end of the input, then [drain] a last time. */
+    fun flushTail() {
         if (fromRate != toRate) {
             val total = (seen / ratio).toLong()
             while (nextOut < total) {
@@ -50,7 +62,6 @@ internal class StreamingResampler(fromRate: Int, private val toRate: Int) {
                 nextOut++
             }
         }
-        return out.copyOf(size)
     }
 
     private fun filter(v: Float, i: Long): Float {

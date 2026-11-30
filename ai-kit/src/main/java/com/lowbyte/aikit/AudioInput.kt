@@ -15,6 +15,15 @@ public sealed interface AudioInput {
     /** Like [AudioFile], from a content Uri such as one picked with the system file picker. */
     public data class AudioUri(val uri: Uri) : AudioInput
 
+    /**
+     * A video file: MP4, MKV, WebM, 3GP, MOV and others the phone can open. Its first audio
+     * track is transcribed. A video without sound fails with [AiKitException.AudioUnreadable].
+     */
+    public data class VideoFile(val file: File) : AudioInput
+
+    /** Like [VideoFile], from a content Uri such as one picked from the gallery. */
+    public data class VideoUri(val uri: Uri) : AudioInput
+
     /** A WAV file (PCM 16-bit or float, any sample rate, mono or stereo). [AudioFile] also reads WAV. */
     public data class WavFile(val file: File) : AudioInput
 

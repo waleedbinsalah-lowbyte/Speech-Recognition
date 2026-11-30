@@ -8,7 +8,7 @@ Whisper speech recognition running on the phone, with word timings.
 | Module | What it is |
 | --- | --- |
 | `:ai-kit` | The SDK (Android library). Kotlin API plus whisper.cpp built with the NDK. |
-| `:sample` | A small test app: download (or import) a model, pick an audio file, transcribe. |
+| `:sample` | A small test app: download (or import) a model, pick an audio or video file, transcribe. |
 | `:ai-kit-play` | Optional add-on: gets models through Google Play Asset Delivery. |
 | `:whisper_base` | Play asset pack (on-demand) holding `ggml-base-q5_1.bin`, used by `:sample`. |
 | `third_party/whisper.cpp` | whisper.cpp v1.9.6 (MIT), vendored. See `VENDORED.md`. |
@@ -65,6 +65,19 @@ with MediaExtractor + MediaCodec, mixed to mono and converted to 16 kHz while de
 16 kHz result is held in memory. WAV files go through the built-in WAV reader (also float and
 24-bit WAV). The same decoder takes the audio track of video files (MP4, MKV, WebM).
 `TranscriptionState.Progress` with stage `READING_AUDIO` reports decoding progress.
+
+### Videos and long recordings
+
+`AudioInput.VideoFile(file)` / `AudioInput.VideoUri(uri)` transcribe the sound of MP4, MKV, WebM,
+3GP, MOV and other videos the phone can open. A video without a sound track fails with
+`AiKitException.AudioUnreadable("This video has no sound")`.
+
+Any input is processed in pieces of up to 30 s, cut at the quietest moment of the last 5 s so
+words are not split. The next piece is decoded while the current one is recognised, so memory
+stays at a few pieces however long the video is. After each piece a
+`TranscriptionState.Partial` carries the text so far (times are from the start of the file), and
+`Progress` with stage `RECOGNIZING` covers the whole file. With `Language.AUTO`, the language
+found in the first piece with speech is kept for the rest.
 
 On-phone decoder tests: `./gradlew :ai-kit:connectedDebugAndroidTest` (needs a connected phone).
 
@@ -124,7 +137,7 @@ Everything in `com.lowbyte.aikit.internal` is private to the SDK.
 
 ## Next (from the build plan)
 
-- Week 2: audio formats done (MediaExtractor + MediaCodec). Next: video files in the API and sample, 30 s chunks.
+- Week 2 (done): audio formats and video files with MediaExtractor + MediaCodec, 30 s chunks.
 - Week 3: better word timing, language checks, chunk progress.
 - Week 4: move the model download (done, in-app) to WorkManager so it survives leaving the app.
 - Week 5: speed tuning on a low-end phone, error handling, connect to VideoEditor.

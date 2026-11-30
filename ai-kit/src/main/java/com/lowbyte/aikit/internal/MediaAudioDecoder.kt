@@ -28,6 +28,30 @@ internal object MediaAudioDecoder {
         checkCancelled: () -> Unit = {},
         onProgress: (Int) -> Unit = {},
     ): FloatArray {
+        var out = FloatArray(1 shl 16)
+        var size = 0
+        decodeStreaming(setSource, checkCancelled, onProgress) { samples, n ->
+            if (size + n > out.size) out = out.copyOf(maxOf(out.size * 2, size + n))
+            samples.copyInto(out, size, 0, n)
+            size += n
+        }
+        return out.copyOf(size)
+    }
+
+    /**
+     * Like [decode], but hands the 16 kHz mono samples to [sink] piece by piece while decoding,
+     * so long recordings and videos never sit in memory at full length. The array passed to
+     * [sink] is reused: copy what you keep.
+     *
+     * @param onDurationMs called once with the media duration, or -1 when the file does not say.
+     */
+    fun decodeStreaming(
+        setSource: (MediaExtractor) -> Unit,
+        checkCancelled: () -> Unit = {},
+        onProgress: (Int) -> Unit = {},
+        onDurationMs: (Long) -> Unit = {},
+        sink: (FloatArray, Int) -> Unit,
+    ) {
         val extractor = MediaExtractor()
         var codec: MediaCodec? = null
         try {
@@ -38,11 +62,17 @@ internal object MediaAudioDecoder {
             }
             val track = (0 until extractor.trackCount).firstOrNull {
                 extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true
-            } ?: throw AiKitException.AudioUnreadable("The file has no audio track")
+            } ?: throw AiKitException.AudioUnreadable(
+                if ((0 until extractor.trackCount).any {
+                        extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true
+                    }
+                ) "This video has no sound" else "The file has no audio track",
+            )
             extractor.selectTrack(track)
             val format = extractor.getTrackFormat(track)
             val mime = format.getString(MediaFormat.KEY_MIME)!!
             val durationUs = if (format.containsKey(MediaFormat.KEY_DURATION)) format.getLong(MediaFormat.KEY_DURATION) else -1L
+            onDurationMs(if (durationUs > 0) durationUs / 1000 else -1L)
 
             codec = try {
                 MediaCodec.createDecoderByType(mime).also {
@@ -57,7 +87,6 @@ internal object MediaAudioDecoder {
             var sampleRate = format.getIntegerOr(MediaFormat.KEY_SAMPLE_RATE, WavReader.TARGET_SAMPLE_RATE)
             var encoding = AudioFormat.ENCODING_PCM_16BIT
             var resampler: StreamingResampler? = null
-            val parts = ArrayList<FloatArray>()
             var mono = FloatArray(0)
             var lastPercent = -1
 
@@ -97,7 +126,8 @@ internal object MediaAudioDecoder {
                             channels = out.getIntegerOr(MediaFormat.KEY_CHANNEL_COUNT, channels)
                             val rate = out.getIntegerOr(MediaFormat.KEY_SAMPLE_RATE, sampleRate)
                             if (rate != sampleRate && resampler != null) {
-                                parts += resampler.finish()
+                                resampler.flushTail()
+                                resampler.drain(sink)
                                 resampler = null
                             }
                             sampleRate = rate
@@ -124,6 +154,7 @@ internal object MediaAudioDecoder {
                                 val r = resampler ?: StreamingResampler(sampleRate, WavReader.TARGET_SAMPLE_RATE)
                                     .also { resampler = it }
                                 r.push(mono, frames)
+                                r.drain(sink)
                             }
                             codec.releaseOutputBuffer(outIndex, false)
                             if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) outputDone = true
@@ -135,9 +166,11 @@ internal object MediaAudioDecoder {
             } catch (e: IllegalStateException) {
                 throw AiKitException.AudioUnreadable("Decoding $mime audio failed: ${e.message}", e)
             }
-            resampler?.let { parts += it.finish() }
+            resampler?.let {
+                it.flushTail()
+                it.drain(sink)
+            }
             onProgress(100)
-            return join(parts)
         } finally {
             try {
                 codec?.stop()
@@ -159,14 +192,6 @@ internal object MediaAudioDecoder {
             ((b2 shl 16) or (b1 shl 8) or b0) / 8388608f
         }
         else -> buffer.getShort() / 32768f
-    }
-
-    private fun join(parts: List<FloatArray>): FloatArray {
-        if (parts.size == 1) return parts[0]
-        val all = FloatArray(parts.sumOf { it.size })
-        var p = 0
-        parts.forEach { it.copyInto(all, p); p += it.size }
-        return all
     }
 
     private fun MediaFormat.getIntegerOr(key: String, default: Int): Int =

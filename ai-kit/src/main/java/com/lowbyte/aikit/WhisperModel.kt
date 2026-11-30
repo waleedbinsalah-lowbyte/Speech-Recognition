@@ -12,10 +12,14 @@ import android.content.Context
 public enum class WhisperModel(
     public val fileName: String,
     public val approxSizeMb: Int,
+    /** Exact file size in bytes of the published file. */
+    public val sizeBytes: Long,
+    /** SHA-256 of the published file (lowercase hex). Downloads are checked against it. */
+    public val sha256: String,
 ) {
-    TINY("ggml-tiny-q5_1.bin", 31),
-    BASE("ggml-base-q5_1.bin", 57),
-    SMALL("ggml-small-q5_1.bin", 181);
+    TINY("ggml-tiny-q5_1.bin", 31, 32_152_673L, "818710568da3ca15689e31a743197b520007872ff9576237bda97bd1b469c3d7"),
+    BASE("ggml-base-q5_1.bin", 57, 59_707_625L, "422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898"),
+    SMALL("ggml-small-q5_1.bin", 181, 190_085_487L, "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb");
 
     public companion object {
         /** Tiny under 4 GB RAM, base for 4 to 6 GB, small above 6 GB. */

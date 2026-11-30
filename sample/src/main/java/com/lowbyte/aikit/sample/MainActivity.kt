@@ -37,15 +37,18 @@ import com.lowbyte.aikit.AiKit
 import com.lowbyte.aikit.AiKitConfig
 import com.lowbyte.aikit.AudioInput
 import com.lowbyte.aikit.Language
+import com.lowbyte.aikit.ModelDownloadState
 import com.lowbyte.aikit.TranscribeOptions
 import com.lowbyte.aikit.TranscriptionState
 import com.lowbyte.aikit.WhisperModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 /**
  * Test screen for the AI module:
- * 1. Import a Whisper model file (.bin) from the phone.
+ * 1. Download the Whisper model (or import a .bin file from the phone as a fallback).
+ *    Transcribe also downloads it first if it is still missing.
  * 2. Pick a WAV file.
  * 3. Transcribe and see each word with its timing.
  */
@@ -92,6 +95,41 @@ private fun SampleScreen(aiKit: AiKit) {
     var output by remember { mutableStateOf("") }
     var job by remember { mutableStateOf<Job?>(null) }
     var running by remember { mutableStateOf(false) }
+    var downloadJob by remember { mutableStateOf<Job?>(null) }
+    var downloadProgress by remember { mutableStateOf<Float?>(null) }
+
+    /** Downloads the model if missing, showing progress. Returns true when it is installed. */
+    suspend fun ensureModel(): Boolean {
+        if (aiKit.models.isInstalled(model)) return true
+        return try {
+            aiKit.models.ensureInstalled(model).collect { state ->
+                when (state) {
+                    is ModelDownloadState.Downloading -> {
+                        downloadProgress = state.fraction ?: 0f
+                        status = "Downloading model: %.1f / %.1f MB".format(
+                            state.bytesDownloaded / 1e6, state.totalBytes.coerceAtLeast(0) / 1e6,
+                        )
+                    }
+                    is ModelDownloadState.Retrying ->
+                        status = "Network problem, retrying in ${state.delayMs / 1000} s (${state.attempt}/${state.maxAttempts})"
+                    ModelDownloadState.Verifying -> status = "Checking model..."
+                    is ModelDownloadState.Installed -> {
+                        modelReady = true
+                        status = "Model ready: ${model.fileName}"
+                    }
+                }
+            }
+            true
+        } catch (e: CancellationException) {
+            status = "Download paused. Tap download again to continue."
+            throw e
+        } catch (e: Exception) {
+            status = "Download failed: ${e.message}. Tap download to retry, or import the file."
+            false
+        } finally {
+            downloadProgress = null
+        }
+    }
 
     val pickModel = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
@@ -120,8 +158,38 @@ private fun SampleScreen(aiKit: AiKit) {
             style = MaterialTheme.typography.bodyMedium,
         )
 
-        OutlinedButton(onClick = { pickModel.launch(arrayOf("*/*")) }, modifier = Modifier.fillMaxWidth()) {
-            Text("1. Import ${model.fileName}")
+        if (!modelReady) {
+            val downloading = downloadJob != null
+            Button(
+                enabled = !running,
+                modifier = Modifier.fillMaxWidth(),
+                onClick = {
+                    if (downloading) {
+                        downloadJob?.cancel()
+                        return@Button
+                    }
+                    downloadJob = scope.launch {
+                        try { ensureModel() } finally { downloadJob = null }
+                    }
+                },
+            ) {
+                val resumeMb = aiKit.models.partialBytes(model) / 1e6
+                Text(
+                    when {
+                        downloading -> "Pause download"
+                        resumeMb > 0 -> "1. Continue download (%.0f of %d MB)".format(resumeMb, model.approxSizeMb)
+                        else -> "1. Download model (${model.approxSizeMb} MB)"
+                    },
+                )
+            }
+            downloadProgress?.let { LinearProgressIndicator(progress = { it }, modifier = Modifier.fillMaxWidth()) }
+            OutlinedButton(
+                enabled = !downloading,
+                onClick = { pickModel.launch(arrayOf("*/*")) },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("Or import ${model.fileName} from the phone")
+            }
         }
         OutlinedButton(onClick = { pickWav.launch(arrayOf("audio/*")) }, modifier = Modifier.fillMaxWidth()) {
             Text(if (wavUri == null) "2. Pick a WAV file" else "2. WAV picked (tap to change)")
@@ -134,7 +202,7 @@ private fun SampleScreen(aiKit: AiKit) {
         }
 
         Button(
-            enabled = modelReady && wavUri != null,
+            enabled = wavUri != null && downloadJob == null,
             modifier = Modifier.fillMaxWidth(),
             onClick = {
                 if (running) {
@@ -146,6 +214,8 @@ private fun SampleScreen(aiKit: AiKit) {
                 running = true
                 job = scope.launch {
                     try {
+                        // First use: fetch the model before transcribing.
+                        if (!ensureModel()) return@launch
                         aiKit.transcriber
                             .transcribe(AudioInput.WavUri(wavUri!!), TranscribeOptions(language = language))
                             .collect { state ->

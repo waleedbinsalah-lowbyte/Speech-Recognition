@@ -90,6 +90,12 @@ public class Transcriber internal constructor(
             }
         }
 
+        val piece = java.util.concurrent.atomic.AtomicInteger(0)
+        fun pieceCount(): Int {
+            val total = durationMs.get()
+            val estimate = if (total > 0) ((total + PIECE_ESTIMATE_MS - 1) / PIECE_ESTIMATE_MS).toInt() else 0
+            return maxOf(piece.get(), estimate)
+        }
         // Read by the progress poller while the loop below runs on another thread.
         val doneMs = AtomicLong(0L)
         val currentMs = AtomicLong(0L) // length of the piece being recognised, 0 between pieces
@@ -103,7 +109,7 @@ public class Transcriber internal constructor(
         val poller = launch {
             while (isActive) {
                 if (currentMs.get() > 0 || doneMs.get() > 0) {
-                    send(Progress(Stage.RECOGNIZING, overallPercent()))
+                    send(Progress(Stage.RECOGNIZING, overallPercent(), piece.get(), pieceCount()))
                 } else {
                     val total = durationMs.get()
                     val percent = if (total > 0) (decodedMs.get() * 100 / total).toInt().coerceIn(0, 99) else 0
@@ -116,21 +122,36 @@ public class Transcriber internal constructor(
         val segments = ArrayList<Segment>()
         var language = options.language
         var detected: Language? = null
+        var check: LanguageCheck? = null
         try {
             for (chunk in chunks) {
+                piece.set(chunk.index + 1)
                 currentMs.set(chunk.durationMs)
+                // Until a piece with speech has fixed the language, listen for it first.
+                var pieceCheck: LanguageCheck? = null
+                if (detected == null && (options.language == Language.AUTO || options.checkLanguage)) {
+                    pieceCheck = checkLanguage(chunk.samples, options)
+                    if (options.language == Language.AUTO && pieceCheck != null) language = pieceCheck.detected
+                }
                 val part = withContext(Dispatchers.Default) {
                     engine.transcribe(chunk.samples, options.copy(language = language), threadCount())
                 }
                 segments += part.segments.map { it.shiftedBy(chunk.startMs) }
                 if (detected == null && part.text.isNotBlank()) {
-                    detected = part.language
                     // Keep later pieces in the language found in the first piece with speech.
-                    if (options.language == Language.AUTO) language = part.language
+                    detected = if (language != Language.AUTO) language else part.language
+                    language = detected!!
+                    check = pieceCheck
                 }
                 doneMs.addAndGet(chunk.durationMs)
                 currentMs.set(0)
-                send(TranscriptionState.Partial(transcriptOf(segments, detected ?: part.language, doneMs.get())))
+                send(
+                    TranscriptionState.Partial(
+                        transcriptOf(segments, detected ?: part.language, doneMs.get(), check),
+                        piece.get(),
+                        pieceCount(),
+                    ),
+                )
             }
         } finally {
             finished = true
@@ -142,13 +163,38 @@ public class Transcriber internal constructor(
         producer.join()
         if (doneMs.get() == 0L) throw AiKitException.AudioUnreadable("The audio is empty")
 
-        send(Progress(Stage.RECOGNIZING, 100))
+        send(Progress(Stage.RECOGNIZING, 100, piece.get(), piece.get()))
         val finalLanguage = detected ?: if (options.language != Language.AUTO) options.language else Language.AUTO
-        send(TranscriptionState.Completed(transcriptOf(segments, finalLanguage, doneMs.get())))
+        send(TranscriptionState.Completed(transcriptOf(segments, finalLanguage, doneMs.get(), check)))
     }
 
-    private fun transcriptOf(segments: List<Segment>, language: Language, durationMs: Long) =
-        Transcript(language = language, durationMs = durationMs, segments = segments.toList())
+    private fun transcriptOf(segments: List<Segment>, language: Language, durationMs: Long, check: LanguageCheck? = null) =
+        Transcript(language = language, durationMs = durationMs, segments = segments.toList(), languageCheck = check)
+
+    /**
+     * Listens for the spoken language in [samples]. With [TranscribeOptions.languageCandidates],
+     * only those languages are considered (their probabilities are rescaled to add up to 1).
+     */
+    private suspend fun checkLanguage(samples: FloatArray, options: TranscribeOptions): LanguageCheck? {
+        val probs = withContext(Dispatchers.Default) { engine.detectLanguage(samples, threadCount()) }
+        if (probs.isEmpty()) return null
+        val allowed = options.languageCandidates.filter { it != Language.AUTO }.map { it.code }.toSet()
+        var ranked = probs.entries
+            .filter { allowed.isEmpty() || it.key in allowed }
+            .map { Language.of(it.key) to it.value }
+            .sortedByDescending { it.second }
+        if (ranked.isEmpty()) return null
+        if (allowed.isNotEmpty()) {
+            val sum = ranked.sumOf { it.second.toDouble() }.toFloat().takeIf { it > 0f } ?: 1f
+            ranked = ranked.map { it.first to it.second / sum }
+        }
+        return LanguageCheck(
+            requested = options.language,
+            detected = ranked[0].first,
+            probability = ranked[0].second,
+            top = ranked.take(5),
+        )
+    }
 
     private fun Segment.shiftedBy(ms: Long): Segment = if (ms == 0L) this else copy(
         startMs = startMs + ms,
@@ -220,5 +266,7 @@ public class Transcriber internal constructor(
 
     private companion object {
         const val PROGRESS_INTERVAL_MS = 250L
+        /** Pieces are 25 to 30 s; used to estimate how many there will be. */
+        const val PIECE_ESTIMATE_MS = 28_000L
     }
 }

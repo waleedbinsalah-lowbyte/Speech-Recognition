@@ -14,7 +14,8 @@ internal object NativeWhisper {
         System.loadLibrary("aikit")
     }
 
-    @JvmStatic external fun nativeInit(modelPath: String): Long
+    /** [alignmentHeads]: "tiny", "base", "small" for DTW word timing, or "" for none. */
+    @JvmStatic external fun nativeInit(modelPath: String, alignmentHeads: String): Long
     @JvmStatic external fun nativeFree(handle: Long)
     @JvmStatic external fun nativeCancel(handle: Long)
     @JvmStatic external fun nativeProgress(handle: Long): Int
@@ -35,8 +36,12 @@ internal object NativeWhisper {
     @JvmStatic external fun nativeTokenCount(handle: Long, segment: Int): Int
     @JvmStatic external fun nativeTokenBytes(handle: Long, segment: Int, token: Int): ByteArray
 
-    /** Fills [out] with startMs, endMs, isText (1/0), probability x 1000. */
+    /** Fills [out] (size 5) with startMs, endMs, isText (1/0), probability x 1000, DTW ms or -1. */
     @JvmStatic external fun nativeTokenInfo(handle: Long, segment: Int, token: Int, out: LongArray)
+
+    /** Fills [probs] (size [nativeLanguageCount]) by whisper language id; returns the top id or < 0. */
+    @JvmStatic external fun nativeDetectLanguage(handle: Long, samples: FloatArray, threads: Int, probs: FloatArray): Int
+    @JvmStatic external fun nativeLanguageCount(): Int
 
     @JvmStatic external fun nativeSystemInfo(): String
 }

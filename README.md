@@ -81,6 +81,30 @@ found in the first piece with speech is kept for the rest.
 
 On-phone decoder tests: `./gradlew :ai-kit:connectedDebugAndroidTest` (needs a connected phone).
 
+### Word timing and language checks
+
+- Word times are snapped to the audio: where there is a pause between two words, the boundary is
+  moved onto it (Whisper often starts a word where the previous one ended). On a test recording
+  with known word positions this cut the average error from 174 ms to 6 ms
+  (`WordTimingAccuracyTest`). whisper.cpp's DTW timing was also measured and was later and
+  slower with these models, so it is not used.
+- The spoken language is checked on the first piece with speech: `transcript.languageCheck` has
+  the detected language, its probability and the top guesses. `mismatch` is true when a language
+  was chosen but the audio is clearly another; `uncertain` when the guess is weak.
+- `TranscribeOptions(languageCandidates = setOf(Language.URDU, Language.ENGLISH))` limits
+  auto-detection to those languages. Spoken Hindustani then comes out in Urdu script.
+- `Progress.piece` / `pieceCount` and `Partial.piece` tell which 30 s piece is running.
+
+Device tests that need the model (`TranscriberDeviceTest`, `WordTimingAccuracyTest`) are skipped
+unless the model is copied into the test app:
+
+```
+./gradlew :ai-kit:installDebugAndroidTest
+adb push whisper_base/src/main/assets/ggml-base-q5_1.bin /data/local/tmp/aikit-base.bin
+adb shell "run-as com.lowbyte.aikit.test mkdir -p files/aikit/models && cat /data/local/tmp/aikit-base.bin | run-as com.lowbyte.aikit.test sh -c 'cat > files/aikit/models/ggml-base-q5_1.bin'"
+adb shell am instrument -w com.lowbyte.aikit.test/androidx.test.runner.AndroidJUnitRunner
+```
+
 ### Subtitles
 
 `transcript.captions()` splits the words into readable subtitle lines (new line at sentence ends,
@@ -145,6 +169,6 @@ Everything in `com.lowbyte.aikit.internal` is private to the SDK.
 ## Next (from the build plan)
 
 - Week 2 (done): audio formats and video files with MediaExtractor + MediaCodec, 30 s chunks.
-- Week 3: better word timing, language checks, chunk progress.
+- Week 3 (done): word timing snapped to pauses, language checks and candidates, piece progress.
 - Week 4: move the model download (done, in-app) to WorkManager so it survives leaving the app.
 - Week 5: speed tuning on a low-end phone, error handling, connect to VideoEditor.

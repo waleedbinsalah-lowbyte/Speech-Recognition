@@ -253,6 +253,9 @@ private fun SampleScreen(aiKit: AiKit, delivery: PlayModelDelivery) {
                                     is TranscriptionState.Progress -> {
                                         status = when (state.stage) {
                                             TranscriptionState.Stage.READING_AUDIO -> "Decoding audio  ${state.percent}%"
+                                            TranscriptionState.Stage.RECOGNIZING ->
+                                                if (state.piece > 0) "Recognizing piece ${state.piece} of ${state.pieceCount}  ${state.percent}%"
+                                                else "Recognizing  ${state.percent}%"
                                             else -> "${state.stage}  ${state.percent}%"
                                         }
                                         progress = state.percent / 100f
@@ -266,7 +269,8 @@ private fun SampleScreen(aiKit: AiKit, delivery: PlayModelDelivery) {
                                         result = t
                                         val secs = (System.currentTimeMillis() - started) / 1000.0
                                         status = "Done in %.1f s for %.1f s of audio (language: %s)"
-                                            .format(secs, t.durationMs / 1000.0, t.language.code)
+                                            .format(secs, t.durationMs / 1000.0, t.language.englishName) +
+                                            languageNote(t)
                                         output = buildString {
                                             appendLine(t.text)
                                             appendLine()
@@ -397,4 +401,16 @@ private fun SubtitledPlayer(uri: Uri, transcript: Transcript) {
         update = { it.player = player },
         modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f),
     )
+}
+
+/** A warning line when the spoken language does not match the chosen one, or is unclear. */
+private fun languageNote(t: Transcript): String {
+    val check = t.languageCheck ?: return ""
+    return when {
+        check.mismatch -> "\n⚠ This sounds like ${check.detected.englishName}, not ${check.requested.englishName}. " +
+            "Pick ${check.detected.englishName} or Auto-detect for a better result."
+        check.uncertain -> "\n⚠ Not sure which language this is (best guess ${check.detected.englishName}, " +
+            "%.0f%%). Choose the language for a better result.".format(check.probability * 100)
+        else -> ""
+    }
 }

@@ -22,17 +22,35 @@ internal class WhisperEngine {
 
     @Volatile private var handle: Long = 0L
     private var loadedFile: File? = null
+    private var loadedDtw = false
 
-    suspend fun load(file: File, model: WhisperModel) = mutex.withLock {
-        if (handle != 0L && loadedFile == file) return@withLock
+    /** [dtwTiming] turns on whisper.cpp's DTW word timing (needs the model's alignment heads). */
+    suspend fun load(file: File, model: WhisperModel, dtwTiming: Boolean = false) = mutex.withLock {
+        if (handle != 0L && loadedFile == file && loadedDtw == dtwTiming) return@withLock
         freeLocked()
-        val h = NativeWhisper.nativeInit(file.absolutePath)
+        val heads = if (dtwTiming) model.name.lowercase() else ""
+        val h = NativeWhisper.nativeInit(file.absolutePath, heads)
         if (h == 0L) throw AiKitException.ModelLoadFailed(model)
         handle = h
         loadedFile = file
+        loadedDtw = dtwTiming
     }
 
-    suspend fun transcribe(samples: FloatArray, options: TranscribeOptions, threads: Int): Transcript =
+    /**
+     * Probability of each language (by code) for the first 30 s of [samples]. Empty on failure.
+     */
+    suspend fun detectLanguage(samples: FloatArray, threads: Int): Map<String, Float> = mutex.withLock {
+        val h = handle
+        check(h != 0L) { "Model not loaded" }
+        val probs = FloatArray(NativeWhisper.nativeLanguageCount())
+        val top = NativeWhisper.nativeDetectLanguage(h, samples, threads, probs)
+        if (top < 0) return@withLock emptyMap()
+        // whisper.cpp language ids follow the order of Language.all.
+        Language.all.withIndex().filter { it.index < probs.size }.associate { it.value.code to probs[it.index] }
+    }
+
+    /** [snapToAudio]: move word times onto the actual sound ([WordTiming]). */
+    suspend fun transcribe(samples: FloatArray, options: TranscribeOptions, threads: Int, snapToAudio: Boolean = true): Transcript =
         mutex.withLock {
             val h = handle
             check(h != 0L) { "Model not loaded" }
@@ -50,7 +68,8 @@ internal class WhisperEngine {
                 NativeWhisper.RESULT_CANCELLED -> throw CancellationException("Transcription cancelled")
                 else -> throw AiKitException.EngineFailed("Speech recognition failed (code $rc)")
             }
-            readResult(h, samples.size)
+            val raw = readResult(h, samples.size)
+            if (snapToAudio) snap(raw, samples) else raw
         }
 
     fun cancel() {
@@ -74,8 +93,20 @@ internal class WhisperEngine {
         loadedFile = null
     }
 
+    private fun snap(t: Transcript, samples: FloatArray): Transcript {
+        val fixed = WordTiming.refine(t.words, samples)
+        if (fixed.size != t.words.size) return t
+        var i = 0
+        val segments = t.segments.map { seg ->
+            val words = fixed.subList(i, i + seg.words.size).toList()
+            i += seg.words.size
+            if (words.isEmpty()) seg else seg.copy(startMs = words.first().startMs, endMs = words.last().endMs, words = words)
+        }
+        return t.copy(segments = segments)
+    }
+
     private fun readResult(h: Long, sampleCount: Int): Transcript {
-        val info = LongArray(4)
+        val info = LongArray(5)
         val segments = (0 until NativeWhisper.nativeSegmentCount(h)).map { s ->
             val tokens = (0 until NativeWhisper.nativeTokenCount(h, s)).map { t ->
                 NativeWhisper.nativeTokenInfo(h, s, t, info)
@@ -85,6 +116,7 @@ internal class WhisperEngine {
                     endMs = info[1],
                     isText = info[2] == 1L,
                     probability = info[3] / 1000f,
+                    dtwMs = info[4],
                 )
             }
             val words = WordAssembler.assemble(tokens)

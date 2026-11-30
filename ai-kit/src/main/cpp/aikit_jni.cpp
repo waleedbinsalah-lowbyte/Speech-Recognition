@@ -63,12 +63,25 @@ bool onAbortCheck(void *user) {
 
 extern "C" {
 
-JNIEXPORT jlong JNICALL JNI_FN(nativeInit)(JNIEnv *env, jclass, jstring modelPath) {
+// alignmentHeads: "tiny", "base" or "small" turns on DTW word timing with that model's
+// alignment heads (more exact word times); "" keeps whisper's plain token timestamps.
+JNIEXPORT jlong JNICALL JNI_FN(nativeInit)(JNIEnv *env, jclass, jstring modelPath, jstring alignmentHeads) {
     whisper_log_set(whisperLog, nullptr);
 
     const char *path = env->GetStringUTFChars(modelPath, nullptr);
+    const char *heads = env->GetStringUTFChars(alignmentHeads, nullptr);
     whisper_context_params cparams = whisper_context_default_params();
     cparams.use_gpu = false;  // CPU only for v1; GPU (Vulkan/OpenCL) can come later
+    whisper_alignment_heads_preset preset = WHISPER_AHEADS_NONE;
+    if (strcmp(heads, "tiny") == 0) preset = WHISPER_AHEADS_TINY;
+    else if (strcmp(heads, "base") == 0) preset = WHISPER_AHEADS_BASE;
+    else if (strcmp(heads, "small") == 0) preset = WHISPER_AHEADS_SMALL;
+    env->ReleaseStringUTFChars(alignmentHeads, heads);
+    if (preset != WHISPER_AHEADS_NONE) {
+        cparams.dtw_token_timestamps = true;
+        cparams.dtw_aheads_preset = preset;
+        cparams.flash_attn = false;  // DTW needs the attention weights
+    }
     whisper_context *ctx = whisper_init_from_file_with_params(path, cparams);
     env->ReleaseStringUTFChars(modelPath, path);
 
@@ -177,17 +190,43 @@ JNIEXPORT jbyteArray JNICALL JNI_FN(nativeTokenBytes)(JNIEnv *env, jclass, jlong
     return out;
 }
 
-// Fills out[0]=startMs, out[1]=endMs, out[2]=isText (1/0), out[3]=probability * 1000.
+// Fills out[0]=startMs, out[1]=endMs, out[2]=isText (1/0), out[3]=probability * 1000,
+// out[4]=DTW time in ms (-1 when DTW is off).
 JNIEXPORT void JNICALL JNI_FN(nativeTokenInfo)(JNIEnv *env, jclass, jlong handle, jint seg, jint tok, jlongArray out) {
     whisper_context *ctx = fromHandle(handle)->ctx;
     whisper_token_data d = whisper_full_get_token_data(ctx, seg, tok);
-    jlong values[4] = {
+    jlong values[5] = {
             d.t0 * 10,
             d.t1 * 10,
             d.id < whisper_token_eot(ctx) ? 1 : 0,  // ids from EOT upward are special tokens
             static_cast<jlong>(d.p * 1000.0f),
+            d.t_dtw >= 0 ? d.t_dtw * 10 : -1,
     };
-    env->SetLongArrayRegion(out, 0, 4, values);
+    env->SetLongArrayRegion(out, 0, 5, values);
+}
+
+// Language probabilities for the first 30 s of samples. probs must have whisper_lang_max_id()+1
+// entries, indexed by whisper language id (the order of Language.all). Returns the top id, or
+// a negative value on failure.
+JNIEXPORT jint JNICALL JNI_FN(nativeDetectLanguage)(
+        JNIEnv *env, jclass, jlong handle, jfloatArray samples, jint threads, jfloatArray probs) {
+    AikitCtx *h = fromHandle(handle);
+    if (h == nullptr) return -1;
+    jsize n = env->GetArrayLength(samples);
+    jfloat *data = env->GetFloatArrayElements(samples, nullptr);
+    int rc = whisper_pcm_to_mel(h->ctx, data, n, threads);
+    env->ReleaseFloatArrayElements(samples, data, JNI_ABORT);
+    if (rc != 0) return -1;
+    jsize count = env->GetArrayLength(probs);
+    if (count < whisper_lang_max_id() + 1) return -1;
+    jfloat *p = env->GetFloatArrayElements(probs, nullptr);
+    int top = whisper_lang_auto_detect(h->ctx, 0, threads, p);
+    env->ReleaseFloatArrayElements(probs, p, 0);
+    return top;
+}
+
+JNIEXPORT jint JNICALL JNI_FN(nativeLanguageCount)(JNIEnv *, jclass) {
+    return whisper_lang_max_id() + 1;
 }
 
 JNIEXPORT jstring JNICALL JNI_FN(nativeSystemInfo)(JNIEnv *env, jclass) {

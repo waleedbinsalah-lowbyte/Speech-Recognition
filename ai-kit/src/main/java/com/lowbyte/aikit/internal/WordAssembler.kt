@@ -9,6 +9,8 @@ internal class RawToken(
     val endMs: Long,
     val isText: Boolean,
     val probability: Float,
+    /** DTW time of the token in ms (closer to when it is spoken), or -1 when not computed. */
+    val dtwMs: Long = -1,
 )
 
 /**
@@ -50,10 +52,10 @@ internal object WordAssembler {
             val startsWord = token.bytes[0] == SPACE
             if (startsWord || count == 0) {
                 flush()
-                start = token.startMs
+                start = if (token.dtwMs >= 0) token.dtwMs else token.startMs
             }
             bytes.write(token.bytes)
-            end = token.endMs
+            end = maxOf(token.endMs, start)
             probSum += token.probability
             count++
         }

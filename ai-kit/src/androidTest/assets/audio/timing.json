@@ -1,0 +1,77 @@
+[
+ {
+  "word": "Please",
+  "startMs": 500,
+  "endMs": 840
+ },
+ {
+  "word": "open",
+  "startMs": 1061,
+  "endMs": 1471
+ },
+ {
+  "word": "the",
+  "startMs": 1785,
+  "endMs": 2145
+ },
+ {
+  "word": "camera",
+  "startMs": 2406,
+  "endMs": 2846
+ },
+ {
+  "word": "and",
+  "startMs": 3177,
+  "endMs": 3507
+ },
+ {
+  "word": "record",
+  "startMs": 3844,
+  "endMs": 4364
+ },
+ {
+  "word": "a",
+  "startMs": 4534,
+  "endMs": 4834
+ },
+ {
+  "word": "short",
+  "startMs": 4988,
+  "endMs": 5378
+ },
+ {
+  "word": "video",
+  "startMs": 5779,
+  "endMs": 6279
+ },
+ {
+  "word": "of",
+  "startMs": 6507,
+  "endMs": 6707
+ },
+ {
+  "word": "the",
+  "startMs": 6927,
+  "endMs": 7287
+ },
+ {
+  "word": "beautiful",
+  "startMs": 7736,
+  "endMs": 8266
+ },
+ {
+  "word": "garden",
+  "startMs": 8557,
+  "endMs": 8977
+ },
+ {
+  "word": "before",
+  "startMs": 9378,
+  "endMs": 9838
+ },
+ {
+  "word": "sunset",
+  "startMs": 10131,
+  "endMs": 10671
+ }
+]

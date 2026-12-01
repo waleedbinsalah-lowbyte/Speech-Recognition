@@ -7,6 +7,7 @@ import com.lowbyte.aikit.internal.AudioChunker
 import com.lowbyte.aikit.internal.MediaAudioDecoder
 import com.lowbyte.aikit.internal.WavReader
 import com.lowbyte.aikit.internal.WhisperEngine
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.channels.Channel
@@ -15,6 +16,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -166,6 +168,13 @@ public class Transcriber internal constructor(
         send(Progress(Stage.RECOGNIZING, 100, piece.get(), piece.get()))
         val finalLanguage = detected ?: if (options.language != Language.AUTO) options.language else Language.AUTO
         send(TranscriptionState.Completed(transcriptOf(segments, finalLanguage, doneMs.get(), check)))
+    }.catch { e -> throw asAiKitError(e) }
+
+    /** Every failure reaches the app as an [AiKitException] (cancellation stays as it is). */
+    private fun asAiKitError(e: Throwable): Throwable = when (e) {
+        is AiKitException, is CancellationException -> e
+        is OutOfMemoryError -> AiKitException.EngineFailed("Not enough memory to transcribe. Try a smaller model.", e)
+        else -> AiKitException.EngineFailed("Transcription failed: ${e.message ?: e.javaClass.simpleName}", e)
     }
 
     private fun transcriptOf(segments: List<Segment>, language: Language, durationMs: Long, check: LanguageCheck? = null) =
@@ -220,18 +229,29 @@ public class Transcriber internal constructor(
             { it.setDataSource(context, uri, null) }, checkCancelled, onDurationMs = onDurationMs, sink = sink,
         )
         when (input) {
+            // Small WAV files are read whole (this also covers float and 24-bit WAV that some
+            // phones' decoders reject); big ones stream through MediaCodec to keep memory low.
             is AudioInput.AudioFile ->
-                if (isWav { input.file.inputStream() }) whole(input.file.inputStream().use { WavReader.read(it) })
-                else media(input.file)
+                if (input.file.length() <= WAV_IN_MEMORY_BYTES && isWav { input.file.inputStream() }) {
+                    whole(input.file.inputStream().use { WavReader.read(it) })
+                } else media(input.file)
             is AudioInput.AudioUri ->
-                if (isWav { openUri(input.uri) }) whole(openUri(input.uri).use { WavReader.read(it) })
-                else media(input.uri)
+                if (sizeOf(input.uri) in 0..WAV_IN_MEMORY_BYTES && isWav { openUri(input.uri) }) {
+                    whole(openUri(input.uri).use { WavReader.read(it) })
+                } else media(input.uri)
             is AudioInput.VideoFile -> media(input.file)
             is AudioInput.VideoUri -> media(input.uri)
             is AudioInput.Pcm16k -> whole(input.samples)
             is AudioInput.WavFile -> whole(input.file.inputStream().use { WavReader.read(it) })
             is AudioInput.WavUri -> whole(openUri(input.uri).use { WavReader.read(it) })
         }
+    }
+
+    /** Size of the file behind [uri] in bytes, or -1 if unknown. */
+    private fun sizeOf(uri: android.net.Uri): Long = try {
+        context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length } ?: -1L
+    } catch (e: Exception) {
+        -1L
     }
 
     private fun openUri(uri: android.net.Uri): java.io.InputStream =
@@ -258,15 +278,22 @@ public class Transcriber internal constructor(
         throw AiKitException.AudioUnreadable("Cannot open the audio file: ${e.message}", e)
     }
 
-    private fun threadCount(): Int {
-        if (config.threads > 0) return config.threads
-        // Most phones have 4 fast cores; using the slow cores too usually makes Whisper slower.
-        return Runtime.getRuntime().availableProcessors().coerceIn(1, 4)
-    }
+    private fun threadCount(): Int =
+        if (config.threads > 0) config.threads else defaultThreads(Runtime.getRuntime().availableProcessors())
+
 
     private companion object {
         const val PROGRESS_INTERVAL_MS = 250L
+        /** WAV files up to this size are read whole by WavReader. */
+        const val WAV_IN_MEMORY_BYTES = 64L * 1024 * 1024
         /** Pieces are 25 to 30 s; used to estimate how many there will be. */
         const val PIECE_ESTIMATE_MS = 28_000L
     }
 }
+
+/**
+ * CPU threads for Whisper. Measured on a Samsung A15 (2 fast + 6 slow cores), 27 s of speech
+ * with the base model: 4 threads 9.6 s, 6 threads 8.2 s, 8 threads 9.3 s. Leaving two cores free
+ * for the phone helps; phones with 4 or fewer cores use all of them.
+ */
+internal fun defaultThreads(cores: Int): Int = if (cores <= 4) cores.coerceAtLeast(1) else minOf(cores - 2, 6)

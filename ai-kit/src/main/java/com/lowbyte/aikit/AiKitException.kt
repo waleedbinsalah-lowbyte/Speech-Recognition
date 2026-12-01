@@ -39,5 +39,5 @@ public sealed class AiKitException(message: String, cause: Throwable? = null) : 
     ) : AiKitException("Checksum of ${model.fileName} does not match (expected $expected, got $actual)")
 
     /** The speech engine failed for another reason. */
-    public class EngineFailed(message: String) : AiKitException(message)
+    public class EngineFailed(message: String, cause: Throwable? = null) : AiKitException(message, cause)
 }

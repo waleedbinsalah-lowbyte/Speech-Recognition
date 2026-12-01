@@ -28,6 +28,8 @@ internal class WhisperEngine {
     suspend fun load(file: File, model: WhisperModel, dtwTiming: Boolean = false) = mutex.withLock {
         if (handle != 0L && loadedFile == file && loadedDtw == dtwTiming) return@withLock
         freeLocked()
+        // whisper.cpp can abort the app on a damaged header, so check it first.
+        ModelHeader.problem(file)?.let { throw AiKitException.ModelLoadFailed(model) }
         val heads = if (dtwTiming) model.name.lowercase() else ""
         val h = NativeWhisper.nativeInit(file.absolutePath, heads)
         if (h == 0L) throw AiKitException.ModelLoadFailed(model)

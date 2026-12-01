@@ -56,6 +56,9 @@ internal class ModelDownloader(
             } catch (e: AiKitException) {
                 throw e
             } catch (e: IOException) {
+                if (isDiskFull(e)) {
+                    throw AiKitException.NotEnoughStorage("The phone ran out of storage while downloading ${model.fileName}")
+                }
                 if (part.length() > before) failures = 0
                 failures++
                 if (failures >= maxAttempts) {
@@ -199,6 +202,10 @@ internal class ModelDownloader(
         private const val BUFFER_SIZE = 1 shl 16
         private const val UNKNOWN_SIZE_STEP = 1L shl 20
         private const val MAX_REDIRECTS = 5
+
+        /** "No space left on device" (ENOSPC) is not worth retrying. */
+        fun isDiskFull(e: Throwable): Boolean =
+            generateSequence(e) { it.cause }.any { t -> t.message?.let { "ENOSPC" in it || "No space left" in it } == true }
 
         fun partFileFor(target: File): File = File(target.parentFile, "${target.name}.part")
 

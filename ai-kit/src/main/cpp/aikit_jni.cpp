@@ -15,6 +15,7 @@
 #include <string>
 
 #include "whisper.h"
+#include "ggml-backend.h"
 
 #define TAG "AiKitNative"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, TAG, __VA_ARGS__)
@@ -57,6 +58,30 @@ bool onAbortCheck(void *user) {
     return static_cast<AikitCtx *>(user)->abort.load();  // true = stop
 }
 
+// With per-CPU builds of ggml (arm64), load the best one this phone supports, once.
+// Each library reports a score of 0 if the CPU lacks its features, so trying from the most
+// advanced down is safe. Returns the loaded variant, or "" for the built-in CPU backend.
+std::string loadCpuBackend() {
+#ifdef AIKIT_CPU_VARIANTS
+    static std::string chosen = [] {
+        // Must match the variants built in CMakeLists.txt, best first.
+        static const char *variants[] = {"android_armv8.6_1", "android_armv8.2_2", "android_armv8.0_1"};
+        for (const char *v : variants) {
+            std::string lib = std::string("libggml-cpu-") + v + ".so";
+            if (ggml_backend_load(lib.c_str()) != nullptr) {
+                LOGI("CPU backend: %s", v);
+                return std::string(v);
+            }
+        }
+        LOGE("No CPU backend could be loaded");
+        return std::string("none");
+    }();
+    return chosen;
+#else
+    return "";
+#endif
+}
+
 }  // namespace
 
 #define JNI_FN(name) Java_com_lowbyte_aikit_internal_NativeWhisper_##name
@@ -67,6 +92,7 @@ extern "C" {
 // alignment heads (more exact word times); "" keeps whisper's plain token timestamps.
 JNIEXPORT jlong JNICALL JNI_FN(nativeInit)(JNIEnv *env, jclass, jstring modelPath, jstring alignmentHeads) {
     whisper_log_set(whisperLog, nullptr);
+    if (loadCpuBackend() == "none") return 0;
 
     const char *path = env->GetStringUTFChars(modelPath, nullptr);
     const char *heads = env->GetStringUTFChars(alignmentHeads, nullptr);
@@ -230,7 +256,9 @@ JNIEXPORT jint JNICALL JNI_FN(nativeLanguageCount)(JNIEnv *, jclass) {
 }
 
 JNIEXPORT jstring JNICALL JNI_FN(nativeSystemInfo)(JNIEnv *env, jclass) {
-    return env->NewStringUTF(whisper_print_system_info());
+    std::string info = loadCpuBackend();
+    info = (info.empty() ? std::string() : "variant=" + info + " | ") + whisper_print_system_info();
+    return env->NewStringUTF(info.c_str());
 }
 
 }  // extern "C"

@@ -112,6 +112,19 @@ pauses, or 42 characters; at most 5 s each). `transcript.toSrt()` and `transcrip
 ready subtitle files. The sample app plays the picked video with Media3 ExoPlayer, shows the
 transcript as subtitles (a side-loaded SRT track), and can save the `.srt`.
 
+### Speed and errors (week 5)
+
+- ggml is built three times for arm64 (plain armv8.0, + dotprod/fp16, + i8mm) and AiKit loads the
+  best one the phone supports at run time, so new phones get the fast code and old armv8.0 phones
+  still work. Threads default to cores - 2 (max 6). On a Samsung A15 a 27 s piece went from
+  11.3 s to 8.2 s (base model). Run `SpeedBenchmarkTest` with `-e benchmark true` to measure.
+- Every failure from `transcribe()` is an `AiKitException` (out of memory becomes `EngineFailed`
+  with a hint to use a smaller model). A damaged model file is caught before it reaches
+  whisper.cpp (which would otherwise crash the app) and gives `ModelLoadFailed`. A full disk
+  during download gives `NotEnoughStorage` instead of retrying. WAV files over 64 MB stream
+  through MediaCodec instead of being read into memory. `ErrorHandlingDeviceTest` covers these
+  on a phone, plus cancelling and running two transcriptions at once.
+
 ### Model download
 
 - Source: `AiKitConfig.modelBaseUrl` + file name. The default is
@@ -191,4 +204,4 @@ Everything in `com.lowbyte.aikit.internal` is private to the SDK.
 - Week 2 (done): audio formats and video files with MediaExtractor + MediaCodec, 30 s chunks.
 - Week 3 (done): word timing snapped to pauses, language checks and candidates, piece progress.
 - Week 4 (done): background model download with WorkManager, model choice by RAM.
-- Week 5: speed tuning on a low-end phone, error handling, connect to VideoEditor.
+- Week 5: speed tuning and error handling (done). Connecting to VideoEditor is next.

@@ -12,6 +12,7 @@ import androidx.work.WorkManager
 import androidx.work.await
 import com.lowbyte.aikit.internal.ModelDownloadWorker
 import com.lowbyte.aikit.internal.ModelDownloader
+import com.lowbyte.aikit.internal.ModelHeader
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.transformWhile
@@ -233,7 +234,7 @@ public class ModelManager internal constructor(
                         throw AiKitException.ChecksumMismatch(model, sha256.lowercase(), actual)
                     }
                 }
-                if (!ModelDownloader.looksLikeWhisperModel(temp)) throw AiKitException.ModelLoadFailed(model)
+                if (ModelHeader.problem(temp) != null) throw AiKitException.ModelLoadFailed(model)
                 if (target.exists()) target.delete()
                 if (!temp.renameTo(target)) throw IOException("Could not move model into place")
                 ModelDownloader.partFileFor(target).delete()
@@ -261,7 +262,7 @@ public class ModelManager internal constructor(
                 requireNotNull(input) { "Cannot open $source" }
                 temp.outputStream().use { input.copyTo(it, bufferSize = 1 shl 16) }
             }
-            if (!ModelDownloader.looksLikeWhisperModel(temp)) {
+            if (ModelHeader.problem(temp) != null) {
                 temp.delete()
                 throw AiKitException.ModelLoadFailed(model)
             }

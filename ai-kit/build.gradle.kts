@@ -43,6 +43,16 @@ android {
         }
     }
 
+    packaging {
+        // whisper.cpp also builds a Parakeet model library, and ggml builds more CPU variants
+        // than AiKit loads (see src/main/cpp/CMakeLists.txt). Ship only what is used.
+        jniLibs.excludes += listOf(
+            "**/libparakeet.so",
+            "**/libggml-cpu-android_armv8.2_1.so",
+            "**/libggml-cpu-android_armv9.*.so",
+        )
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_11
         targetCompatibility = JavaVersion.VERSION_11

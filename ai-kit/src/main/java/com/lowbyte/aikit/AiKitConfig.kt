@@ -18,6 +18,13 @@ public data class AiKitConfig(
     val downloadAttempts: Int = 4,
 ) {
     public companion object {
+        /**
+         * Settings with the model that suits this phone's memory ([WhisperModel.recommendedFor]):
+         * tiny under about 4 GB RAM, base up to about 6 GB, small above.
+         */
+        public fun forDevice(context: android.content.Context): AiKitConfig =
+            AiKitConfig(model = WhisperModel.recommendedFor(context))
+
         public const val DEFAULT_MODEL_BASE_URL: String =
             "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/"
     }

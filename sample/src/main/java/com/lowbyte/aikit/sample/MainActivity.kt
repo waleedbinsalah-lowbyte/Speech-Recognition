@@ -53,6 +53,10 @@ import com.lowbyte.aikit.toSrt
 import androidx.annotation.OptIn
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -116,12 +120,11 @@ private fun SampleScreen(aiKit: AiKit, delivery: PlayModelDelivery) {
     var downloadJob by remember { mutableStateOf<Job?>(null) }
     var downloadProgress by remember { mutableStateOf<Float?>(null) }
 
-    /** Downloads the model if missing, showing progress. Returns true when it is installed. */
-    suspend fun ensureModel(): Boolean {
-        if (aiKit.models.isInstalled(model)) return true
-        return try {
-            delivery.ensureInstalled(model).collect { state ->
+    fun onDownloadState(state: ModelDownloadState) {
                 when (state) {
+                    is ModelDownloadState.Queued ->
+                        status = if (state.attempt == 0) "Download queued, starts when there is a connection..."
+                        else "Download will continue shortly (attempt ${state.attempt + 1})"
                     is ModelDownloadState.Downloading -> {
                         downloadProgress = state.fraction ?: 0f
                         status = "Downloading model: %.1f / %.1f MB".format(
@@ -140,7 +143,16 @@ private fun SampleScreen(aiKit: AiKit, delivery: PlayModelDelivery) {
                         status = "Model ready: ${model.fileName}"
                     }
                 }
-            }
+    }
+
+    /**
+     * Downloads the model if missing, showing progress. Returns true when it is installed.
+     * The download runs in the background (WorkManager), so leaving the app does not stop it.
+     */
+    suspend fun ensureModel(): Boolean {
+        if (aiKit.models.isInstalled(model)) return true
+        return try {
+            delivery.ensureInstalled(model).collect { onDownloadState(it) }
             true
         } catch (e: CancellationException) {
             status = "Download paused. Tap download again to continue."
@@ -150,6 +162,29 @@ private fun SampleScreen(aiKit: AiKit, delivery: PlayModelDelivery) {
             false
         } finally {
             downloadProgress = null
+        }
+    }
+
+    // The background download shows a progress notification; Android 13+ needs permission for it.
+    val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    fun askForNotifications() {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+    }
+
+    // If a background download was started before (even before the app was closed), show it.
+    LaunchedEffect(Unit) {
+        if (modelReady) return@LaunchedEffect
+        downloadJob = coroutineContext[Job]
+        try {
+            aiKit.models.backgroundDownload(model).collect { onDownloadState(it) }
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            status = "Download failed: ${e.message}. Tap download to retry."
+        } finally {
+            downloadProgress = null
+            downloadJob = null
         }
     }
 
@@ -186,6 +221,12 @@ private fun SampleScreen(aiKit: AiKit, delivery: PlayModelDelivery) {
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Text("AiKit ${AiKit.VERSION} sample", style = MaterialTheme.typography.titleLarge)
+        val recommended = remember { WhisperModel.recommendedFor(activity) }
+        Text(
+            "Recommended for this phone's RAM: ${recommended.name.lowercase()} (${recommended.approxSizeMb} MB)" +
+                if (recommended != model) ". This sample ships base." else "",
+            style = MaterialTheme.typography.bodySmall,
+        )
         Text(
             if (modelReady) "Model: ${model.fileName} installed" else "Model: ${model.fileName} missing",
             style = MaterialTheme.typography.bodyMedium,
@@ -198,9 +239,11 @@ private fun SampleScreen(aiKit: AiKit, delivery: PlayModelDelivery) {
                 modifier = Modifier.fillMaxWidth(),
                 onClick = {
                     if (downloading) {
+                        aiKit.models.cancelBackgroundDownload(model)
                         downloadJob?.cancel()
                         return@Button
                     }
+                    askForNotifications()
                     downloadJob = scope.launch {
                         try { ensureModel() } finally { downloadJob = null }
                     }

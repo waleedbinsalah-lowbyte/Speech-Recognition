@@ -19,6 +19,12 @@ public sealed interface ModelDownloadState {
             get() = if (totalBytes > 0) (bytesDownloaded.toFloat() / totalBytes).coerceIn(0f, 1f) else null
     }
 
+    /**
+     * A background download is waiting to start: for a network connection (or Wi-Fi, if asked),
+     * or for WorkManager to try again after an error.
+     */
+    public data class Queued(val attempt: Int) : ModelDownloadState
+
     /** The connection failed. The SDK waits [delayMs] and then continues from where it stopped. */
     public data class Retrying(val attempt: Int, val maxAttempts: Int, val delayMs: Long, val cause: Throwable) :
         ModelDownloadState

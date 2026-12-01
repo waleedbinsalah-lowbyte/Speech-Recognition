@@ -125,8 +125,28 @@ transcript as subtitles (a side-loaded SRT track), and can save the `.srt`.
 - Checks: exact size, SHA-256 (`WhisperModel.sha256`, from Hugging Face) and the whisper.cpp header.
   A mismatch deletes the file and throws `AiKitException.ChecksumMismatch`.
 - The library manifest adds the `INTERNET` permission.
-- The download runs in the caller's coroutine, so it stops if the screen's scope ends. A background
-  WorkManager download is still on the week 4 list.
+- `download()` runs in the caller's coroutine and stops with it; `downloadInBackground()` (below)
+  keeps going.
+
+### Background download (WorkManager)
+
+```kotlin
+aiKit.models.downloadInBackground().collect { state -> /* Queued, Downloading, Verifying, Installed */ }
+aiKit.models.backgroundDownload().collect { ... }   // reattach after the app was reopened
+aiKit.models.cancelBackgroundDownload()
+```
+
+The download runs as a WorkManager foreground job with a progress notification, so it finishes
+after the user leaves the app and continues (from the saved bytes) after the app is killed. It waits
+for a connection (`wifiOnly = true` for Wi-Fi only) and retries with backoff. The library manifest
+adds the `FOREGROUND_SERVICE_DATA_SYNC` permission and service type; on Android 13+ the app asks
+for `POST_NOTIFICATIONS` if it wants the notification visible. `PlayModelDelivery` uses it for its
+HTTP fallback.
+
+### Model choice by RAM
+
+`AiKit.create(context, AiKitConfig.forDevice(context))` picks tiny under about 4 GB RAM (and on
+low-RAM phones), base up to about 6 GB, small above (`WhisperModel.recommendedFor`).
 
 ### Model delivery through Google Play (Play Asset Delivery)
 
@@ -170,5 +190,5 @@ Everything in `com.lowbyte.aikit.internal` is private to the SDK.
 
 - Week 2 (done): audio formats and video files with MediaExtractor + MediaCodec, 30 s chunks.
 - Week 3 (done): word timing snapped to pauses, language checks and candidates, piece progress.
-- Week 4: move the model download (done, in-app) to WorkManager so it survives leaving the app.
+- Week 4 (done): background model download with WorkManager, model choice by RAM.
 - Week 5: speed tuning on a low-end phone, error handling, connect to VideoEditor.

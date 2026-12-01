@@ -22,13 +22,22 @@ public enum class WhisperModel(
     SMALL("ggml-small-q5_1.bin", 181, 190_085_487L, "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb");
 
     public companion object {
-        /** Tiny under 4 GB RAM, base for 4 to 6 GB, small above 6 GB. */
+        /**
+         * The model that suits this phone: tiny under about 4 GB RAM (or on phones Android marks
+         * as low-RAM), base up to about 6 GB, small above. Phones report a little less than
+         * their advertised RAM, so a "4 GB" phone counts as 4 GB here.
+         */
         public fun recommendedFor(context: Context): WhisperModel {
             val am = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
             val info = ActivityManager.MemoryInfo().also { am.getMemoryInfo(it) }
-            val gb = info.totalMem / (1024.0 * 1024 * 1024)
+            return recommendedFor(info.totalMem, am.isLowRamDevice)
+        }
+
+        /** Same as [recommendedFor] from the RAM size in bytes. */
+        public fun recommendedFor(totalRamBytes: Long, lowRamDevice: Boolean = false): WhisperModel {
+            val gb = totalRamBytes / (1024.0 * 1024 * 1024)
             return when {
-                gb < 3.5 -> TINY
+                lowRamDevice || gb < 3.5 -> TINY
                 gb < 6.5 -> BASE
                 else -> SMALL
             }

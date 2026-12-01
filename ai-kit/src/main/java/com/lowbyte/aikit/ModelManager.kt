@@ -2,7 +2,20 @@ package com.lowbyte.aikit
 
 import android.content.Context
 import android.net.Uri
+import androidx.work.BackoffPolicy
+import androidx.work.Constraints
+import androidx.work.ExistingWorkPolicy
+import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.WorkInfo
+import androidx.work.WorkManager
+import androidx.work.await
+import com.lowbyte.aikit.internal.ModelDownloadWorker
 import com.lowbyte.aikit.internal.ModelDownloader
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.transformWhile
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emitAll
@@ -88,6 +101,107 @@ public class ModelManager internal constructor(
             emitAll(downloader.download(model, url, fileFor(model), sha256, size))
         }
     }.flowOn(Dispatchers.IO)
+
+    /**
+     * Downloads [model] in the background with WorkManager. Unlike [download], it keeps going
+     * when the user leaves the app or the app process ends, shows a progress notification, waits
+     * for a network connection (Wi-Fi only with [wifiOnly]) and retries later after errors,
+     * continuing from the bytes already saved.
+     *
+     * The flow reports progress until the model is installed, then ends with
+     * [ModelDownloadState.Installed]. Cancelling the flow only stops watching: the download goes
+     * on (use [cancelBackgroundDownload] to stop it). Calling this again while a download runs
+     * attaches to it instead of starting a second one.
+     *
+     * Throws [AiKitException.DownloadFailed] if the download gives up or is cancelled.
+     *
+     * @param showNotification show the progress notification (needs POST_NOTIFICATIONS on
+     *   Android 13+ to be visible). Without it, Android may pause long downloads in the background.
+     */
+    public fun downloadInBackground(
+        model: WhisperModel = config.model,
+        url: String = urlFor(model),
+        sha256: String? = model.sha256,
+        wifiOnly: Boolean = false,
+        showNotification: Boolean = true,
+    ): Flow<ModelDownloadState> = flow {
+        if (isInstalled(model)) {
+            emit(ModelDownloadState.Installed(fileFor(model)))
+            return@flow
+        }
+        val request = OneTimeWorkRequestBuilder<ModelDownloadWorker>()
+            .setInputData(ModelDownloadWorker.input(model, url, sha256, showNotification))
+            .setConstraints(
+                Constraints.Builder()
+                    .setRequiredNetworkType(if (wifiOnly) NetworkType.UNMETERED else NetworkType.CONNECTED)
+                    .setRequiresStorageNotLow(true)
+                    .build(),
+            )
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
+            .build()
+        // Wait until the work is stored, so watching below sees it and not an older, finished run.
+        workManager().enqueueUniqueWork(ModelDownloadWorker.uniqueName(model), ExistingWorkPolicy.KEEP, request).await()
+        emitAll(watchWork(model, attachOnly = false))
+    }
+
+    /**
+     * Watches a background download of [model] started earlier, for example before the app was
+     * closed. If none is queued or running, ends at once (with [ModelDownloadState.Installed] if
+     * the model is on the phone). See [downloadInBackground].
+     */
+    public fun backgroundDownload(model: WhisperModel = config.model): Flow<ModelDownloadState> =
+        watchWork(model, attachOnly = true)
+
+    /** [attachOnly]: a download that had already finished before watching started is not reported. */
+    private fun watchWork(model: WhisperModel, attachOnly: Boolean): Flow<ModelDownloadState> {
+        var first = true
+        return workManager().getWorkInfosForUniqueWorkFlow(ModelDownloadWorker.uniqueName(model))
+            .map { infos -> infos.lastOrNull() }
+            .transformWhile { info ->
+                val wasFirst = first
+                first = false
+                if (info == null || (attachOnly && wasFirst && info.state.isFinished)) {
+                    if (isInstalled(model)) emit(ModelDownloadState.Installed(fileFor(model)))
+                    return@transformWhile false
+                }
+                when (info.state) {
+                    WorkInfo.State.ENQUEUED, WorkInfo.State.BLOCKED -> {
+                        emit(ModelDownloadState.Queued(info.runAttemptCount))
+                        true
+                    }
+                    WorkInfo.State.RUNNING -> {
+                        val p = info.progress
+                        if (p.getBoolean(ModelDownloadWorker.KEY_VERIFYING, false)) {
+                            emit(ModelDownloadState.Verifying)
+                        } else {
+                            val total = p.getLong(ModelDownloadWorker.KEY_TOTAL, model.sizeBytes)
+                            emit(ModelDownloadState.Downloading(p.getLong(ModelDownloadWorker.KEY_BYTES, partialBytes(model)), total))
+                        }
+                        true
+                    }
+                    WorkInfo.State.SUCCEEDED -> {
+                        if (isInstalled(model)) emit(ModelDownloadState.Installed(fileFor(model)))
+                        else throw AiKitException.DownloadFailed(model, "${model.fileName} was removed after downloading")
+                        false
+                    }
+                    WorkInfo.State.FAILED -> throw AiKitException.DownloadFailed(
+                        model,
+                        info.outputData.getString(ModelDownloadWorker.KEY_ERROR) ?: "Background download of ${model.fileName} failed",
+                    )
+                    WorkInfo.State.CANCELLED -> throw AiKitException.DownloadFailed(
+                        model, "Background download of ${model.fileName} was cancelled",
+                    )
+                }
+            }
+            .distinctUntilChanged()
+    }
+
+    /** Stops a background download of [model]. Bytes already saved are kept for next time. */
+    public fun cancelBackgroundDownload(model: WhisperModel = config.model) {
+        workManager().cancelUniqueWork(ModelDownloadWorker.uniqueName(model))
+    }
+
+    private fun workManager() = WorkManager.getInstance(appContext)
 
     /**
      * Installs [model] from a file that is already on the phone, for example one delivered by

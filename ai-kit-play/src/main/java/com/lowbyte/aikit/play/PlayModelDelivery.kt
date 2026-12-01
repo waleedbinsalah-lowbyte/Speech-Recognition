@@ -40,12 +40,15 @@ import java.io.File
  *
  * @param packNameFor asset pack name for each model. Default: `whisper_base` for [WhisperModel.BASE].
  * @param fallbackToHttp download over HTTP when Play Asset Delivery is not available.
+ * @param httpInBackground do that HTTP download with WorkManager
+ *   ([com.lowbyte.aikit.ModelManager.downloadInBackground]) so it also survives leaving the app.
  */
 public class PlayModelDelivery(
     private val context: Context,
     private val aiKit: AiKit,
     private val packNameFor: (WhisperModel) -> String = { "whisper_" + it.name.lowercase() },
     private val fallbackToHttp: Boolean = true,
+    private val httpInBackground: Boolean = true,
     private val manager: AssetPackManager = AssetPackManagerFactory.getInstance(context.applicationContext),
 ) {
 
@@ -63,16 +66,19 @@ public class PlayModelDelivery(
         }
         if (fallbackToHttp && !canUsePlay()) {
             // Run from Android Studio or sideloaded: Play has no asset packs for this install.
-            emitAll(aiKit.models.download(model))
+            emitAll(httpDownload(model))
             return@flow
         }
         emitAll(
             fromPlay(model).catch { e ->
                 val code = playErrorCode(e)
-                if (fallbackToHttp && code in NOT_FROM_PLAY) emitAll(aiKit.models.download(model)) else throw mapError(model, e)
+                if (fallbackToHttp && code in NOT_FROM_PLAY) emitAll(httpDownload(model)) else throw mapError(model, e)
             },
         )
     }
+
+    private fun httpDownload(model: WhisperModel): Flow<ModelDownloadState> =
+        if (httpInBackground) aiKit.models.downloadInBackground(model) else aiKit.models.download(model)
 
     /**
      * True when this install can get asset packs: installed by Google Play, or installed with

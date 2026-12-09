@@ -38,6 +38,27 @@ public sealed class AiKitException(message: String, cause: Throwable? = null) : 
         public val actual: String,
     ) : AiKitException("Checksum of ${model.fileName} does not match (expected $expected, got $actual)")
 
+    /**
+     * The voice detector model (Silero VAD, used by [SpeechDetector] and
+     * [TranscribeOptions.skipSilence]) is not on the phone and could not be downloaded, or could
+     * not be loaded.
+     */
+    public class SpeechModelUnavailable(message: String, cause: Throwable? = null) : AiKitException(message, cause)
+
+    /**
+     * Translation (the optional `ai-kit-translate` module) needs the language pair's model, and it
+     * is not on the phone. Download it first.
+     */
+    public class TranslationModelMissing(public val from: Language, public val to: Language) :
+        AiKitException("The translation model for ${from.code} → ${to.code} is not downloaded")
+
+    /** On-device translation does not support [language] (or it is [Language.AUTO]). */
+    public class TranslationLanguageUnsupported(public val language: Language) :
+        AiKitException("Translation does not support the language \"${language.code}\"")
+
+    /** Translation, or the download of its language model, failed. */
+    public class TranslationFailed(message: String, cause: Throwable? = null) : AiKitException(message, cause)
+
     /** The speech engine failed for another reason. */
     public class EngineFailed(message: String, cause: Throwable? = null) : AiKitException(message, cause)
 }

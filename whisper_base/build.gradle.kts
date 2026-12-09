@@ -6,7 +6,7 @@ import java.security.MessageDigest
 // (the first time the app asks for it), so the model does not add to the install size.
 //
 // The model file is not in git. fetchWhisperModel downloads it into src/main/assets at build time
-// and checks its SHA-256. The sample app's preBuild depends on it.
+// and checks its SHA-256. An app that lists this pack makes its preBuild depend on it.
 plugins {
     alias(libs.plugins.android.asset.pack)
 }

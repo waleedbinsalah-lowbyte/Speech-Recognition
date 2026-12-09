@@ -1,6 +1,7 @@
 package com.lowbyte.aikit
 
 import android.content.Context
+import com.lowbyte.aikit.internal.VadEngine
 import com.lowbyte.aikit.internal.WhisperEngine
 import java.io.Closeable
 
@@ -25,12 +26,16 @@ public class AiKit private constructor(
     /** Download, import, check and delete speech models. */
     public val models: ModelManager = ModelManager(appContext, config)
 
-    /** Turns speech into text with word timings. */
-    public val transcriber: Transcriber = Transcriber(appContext, config, models, engine)
+    /** Hears in a few seconds whether audio has speech (voice activity detection). */
+    public val speech: SpeechDetector = SpeechDetector(appContext, models, VadEngine())
 
-    /** Frees the loaded model. Call when the app no longer needs AI features. */
+    /** Turns speech into text with word timings. */
+    public val transcriber: Transcriber = Transcriber(appContext, config, models, engine, speech)
+
+    /** Frees the loaded models. Call when the app no longer needs AI features. */
     override fun close() {
         engine.release()
+        speech.release()
     }
 
     public companion object {

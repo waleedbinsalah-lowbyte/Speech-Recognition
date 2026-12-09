@@ -251,6 +251,64 @@ JNIEXPORT jint JNICALL JNI_FN(nativeDetectLanguage)(
     return top;
 }
 
+// ---- Silero voice activity detection (whisper.cpp's VAD) ----
+// A separate small model (ggml-silero-*.bin). Its context is not tied to the Whisper one, so the
+// speech check can run before the Whisper model is loaded.
+
+JNIEXPORT jlong JNICALL JNI_FN(nativeVadInit)(JNIEnv *env, jclass, jstring modelPath, jint threads) {
+    whisper_log_set(whisperLog, nullptr);
+    if (loadCpuBackend() == "none") return 0;
+    const char *path = env->GetStringUTFChars(modelPath, nullptr);
+    whisper_vad_context_params cparams = whisper_vad_default_context_params();
+    cparams.n_threads = threads;
+    cparams.use_gpu = false;
+    whisper_vad_context *vctx = whisper_vad_init_from_file_with_params(path, cparams);
+    env->ReleaseStringUTFChars(modelPath, path);
+    if (vctx == nullptr) {
+        LOGE("Failed to load VAD model");
+        return 0;
+    }
+    return reinterpret_cast<jlong>(vctx);
+}
+
+JNIEXPORT void JNICALL JNI_FN(nativeVadFree)(JNIEnv *, jclass, jlong handle) {
+    auto *vctx = reinterpret_cast<whisper_vad_context *>(handle);
+    if (vctx != nullptr) whisper_vad_free(vctx);
+}
+
+// Speech segments in samples (16 kHz mono). Returns start, end, start, end... in milliseconds,
+// or null on failure.
+JNIEXPORT jlongArray JNICALL JNI_FN(nativeVadSegments)(
+        JNIEnv *env, jclass, jlong handle, jfloatArray samples, jfloat threshold,
+        jint minSpeechMs, jint minSilenceMs, jint padMs) {
+    auto *vctx = reinterpret_cast<whisper_vad_context *>(handle);
+    if (vctx == nullptr) return nullptr;
+    whisper_vad_params params = whisper_vad_default_params();
+    params.threshold = threshold;
+    params.min_speech_duration_ms = minSpeechMs;
+    params.min_silence_duration_ms = minSilenceMs;
+    params.speech_pad_ms = padMs;
+
+    jsize n = env->GetArrayLength(samples);
+    jfloat *data = env->GetFloatArrayElements(samples, nullptr);
+    whisper_vad_segments *segs = whisper_vad_segments_from_samples(vctx, params, data, n);
+    env->ReleaseFloatArrayElements(samples, data, JNI_ABORT);
+    if (segs == nullptr) return nullptr;
+
+    // Segment times come back in 10 ms units.
+    int count = whisper_vad_segments_n_segments(segs);
+    jlongArray out = env->NewLongArray(count * 2);
+    for (int i = 0; i < count; i++) {
+        jlong pair[2] = {
+                static_cast<jlong>(whisper_vad_segments_get_segment_t0(segs, i) * 10.0f),
+                static_cast<jlong>(whisper_vad_segments_get_segment_t1(segs, i) * 10.0f),
+        };
+        env->SetLongArrayRegion(out, i * 2, 2, pair);
+    }
+    whisper_vad_free_segments(segs);
+    return out;
+}
+
 JNIEXPORT jint JNICALL JNI_FN(nativeLanguageCount)(JNIEnv *, jclass) {
     return whisper_lang_max_id() + 1;
 }

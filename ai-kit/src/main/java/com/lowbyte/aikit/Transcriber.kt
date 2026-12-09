@@ -4,8 +4,7 @@ import android.content.Context
 import com.lowbyte.aikit.TranscriptionState.Progress
 import com.lowbyte.aikit.TranscriptionState.Stage
 import com.lowbyte.aikit.internal.AudioChunker
-import com.lowbyte.aikit.internal.MediaAudioDecoder
-import com.lowbyte.aikit.internal.WavReader
+import com.lowbyte.aikit.internal.AudioReader
 import com.lowbyte.aikit.internal.WhisperEngine
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -37,7 +36,9 @@ public class Transcriber internal constructor(
     private val config: AiKitConfig,
     private val models: ModelManager,
     private val engine: WhisperEngine,
+    private val speech: SpeechDetector,
 ) {
+    private val audio = AudioReader(context)
 
     /**
      * Emits [TranscriptionState.Progress] (0..100 for the whole file), a
@@ -53,6 +54,8 @@ public class Transcriber internal constructor(
 
         send(Progress(Stage.LOADING_MODEL, 0))
         withContext(Dispatchers.IO) { engine.load(models.fileFor(model), model) }
+        // Without the voice detector (offline on first use) every piece is transcribed.
+        val skipSilence = options.skipSilence && speech.tryPrepare()
         send(Progress(Stage.READING_AUDIO, 0))
 
         // Decoder -> chunks. Capacity 1 keeps memory to about three chunks.
@@ -65,7 +68,7 @@ public class Transcriber internal constructor(
                 val chunker = AudioChunker { chunk ->
                     chunks.trySendBlocking(chunk).getOrThrow()
                 }
-                readSamples(
+                audio.read(
                     input,
                     checkCancelled = { job.ensureActive() },
                     onDurationMs = { durationMs.set(it) },
@@ -128,6 +131,18 @@ public class Transcriber internal constructor(
         try {
             for (chunk in chunks) {
                 piece.set(chunk.index + 1)
+                if (skipSilence && !speech.mayHaveSpeech(chunk.samples)) {
+                    // Nobody talks in this piece: nothing to write, and Whisper would only guess.
+                    doneMs.addAndGet(chunk.durationMs)
+                    send(
+                        TranscriptionState.Partial(
+                            transcriptOf(segments, detected ?: options.language, doneMs.get(), check),
+                            piece.get(),
+                            pieceCount(),
+                        ),
+                    )
+                    continue
+                }
                 currentMs.set(chunk.durationMs)
                 // Until a piece with speech has fixed the language, listen for it first.
                 var pieceCheck: LanguageCheck? = null
@@ -211,81 +226,12 @@ public class Transcriber internal constructor(
         words = words.map { it.copy(startMs = it.startMs + ms, endMs = it.endMs + ms) },
     )
 
-    /** Feeds 16 kHz mono samples of [input] to [sink], piece by piece where the format allows. */
-    private fun readSamples(
-        input: AudioInput,
-        checkCancelled: () -> Unit,
-        onDurationMs: (Long) -> Unit,
-        sink: (FloatArray, Int) -> Unit,
-    ) {
-        fun whole(samples: FloatArray) {
-            onDurationMs(samples.size * 1000L / AudioChunker.RATE)
-            sink(samples, samples.size)
-        }
-        fun media(file: java.io.File) = MediaAudioDecoder.decodeStreaming(
-            { it.setDataSource(file.absolutePath) }, checkCancelled, onDurationMs = onDurationMs, sink = sink,
-        )
-        fun media(uri: android.net.Uri) = MediaAudioDecoder.decodeStreaming(
-            { it.setDataSource(context, uri, null) }, checkCancelled, onDurationMs = onDurationMs, sink = sink,
-        )
-        when (input) {
-            // Small WAV files are read whole (this also covers float and 24-bit WAV that some
-            // phones' decoders reject); big ones stream through MediaCodec to keep memory low.
-            is AudioInput.AudioFile ->
-                if (input.file.length() <= WAV_IN_MEMORY_BYTES && isWav { input.file.inputStream() }) {
-                    whole(input.file.inputStream().use { WavReader.read(it) })
-                } else media(input.file)
-            is AudioInput.AudioUri ->
-                if (sizeOf(input.uri) in 0..WAV_IN_MEMORY_BYTES && isWav { openUri(input.uri) }) {
-                    whole(openUri(input.uri).use { WavReader.read(it) })
-                } else media(input.uri)
-            is AudioInput.VideoFile -> media(input.file)
-            is AudioInput.VideoUri -> media(input.uri)
-            is AudioInput.Pcm16k -> whole(input.samples)
-            is AudioInput.WavFile -> whole(input.file.inputStream().use { WavReader.read(it) })
-            is AudioInput.WavUri -> whole(openUri(input.uri).use { WavReader.read(it) })
-        }
-    }
-
-    /** Size of the file behind [uri] in bytes, or -1 if unknown. */
-    private fun sizeOf(uri: android.net.Uri): Long = try {
-        context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length } ?: -1L
-    } catch (e: Exception) {
-        -1L
-    }
-
-    private fun openUri(uri: android.net.Uri): java.io.InputStream =
-        context.contentResolver.openInputStream(uri) ?: throw AiKitException.AudioUnreadable("Cannot open $uri")
-
-    /**
-     * WAV goes through [WavReader], which also reads float and 24-bit WAV that some phones'
-     * decoders reject. Everything else goes through MediaCodec.
-     */
-    private fun isWav(open: () -> java.io.InputStream): Boolean = try {
-        open().use { stream ->
-            val head = ByteArray(12)
-            var n = 0
-            while (n < 12) {
-                val r = stream.read(head, n, 12 - n)
-                if (r < 0) break
-                n += r
-            }
-            n == 12 && String(head, 0, 4, Charsets.US_ASCII) == "RIFF" && String(head, 8, 4, Charsets.US_ASCII) == "WAVE"
-        }
-    } catch (e: AiKitException) {
-        throw e
-    } catch (e: Exception) {
-        throw AiKitException.AudioUnreadable("Cannot open the audio file: ${e.message}", e)
-    }
-
     private fun threadCount(): Int =
         if (config.threads > 0) config.threads else defaultThreads(Runtime.getRuntime().availableProcessors())
 
 
     private companion object {
         const val PROGRESS_INTERVAL_MS = 250L
-        /** WAV files up to this size are read whole by WavReader. */
-        const val WAV_IN_MEMORY_BYTES = 64L * 1024 * 1024
         /** Pieces are 25 to 30 s; used to estimate how many there will be. */
         const val PIECE_ESTIMATE_MS = 28_000L
     }

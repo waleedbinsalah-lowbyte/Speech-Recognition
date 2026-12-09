@@ -24,6 +24,6 @@ dependencyResolutionManagement {
 
 rootProject.name = "AiKit"
 include(":ai-kit")
-include(":sample")
-include(":whisper_base")      // Play Asset Delivery pack with the model (used by :sample)
+include(":whisper_base")      // Play Asset Delivery pack with the model (example for apps)
 include(":ai-kit-play")      // optional add-on: get models from Play Asset Delivery
+include(":ai-kit-translate") // optional add-on: translate captions on the phone (Google ML Kit)

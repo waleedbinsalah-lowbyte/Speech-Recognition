@@ -42,6 +42,7 @@ public class ModelManager internal constructor(
     private val dir: File = File(appContext.filesDir, "aikit/models")
     private val downloader = ModelDownloader(maxAttempts = config.downloadAttempts.coerceAtLeast(1))
     private val locks = WhisperModel.entries.associateWith { Mutex() }
+    private val speechLock = Mutex()
 
     /** Where [model] is stored. The file may not exist yet. */
     public fun fileFor(model: WhisperModel): File = File(dir, model.fileName)
@@ -276,6 +277,92 @@ public class ModelManager internal constructor(
         }
     }
 
+    // ---------------------------------------------------------------- Voice detector model
+
+    /** Where the voice detector model (Silero VAD) is stored. The file may not exist yet. */
+    public fun speechModelFile(): File = File(dir, SPEECH_MODEL_FILE)
+
+    public fun isSpeechModelInstalled(): Boolean = speechModelFile().let { it.isFile && it.length() > 0 }
+
+    /**
+     * Returns the voice detector model used by [SpeechDetector] and
+     * [TranscribeOptions.skipSilence], downloading it first if needed (under 1 MB, from
+     * [AiKitConfig.speechModelUrl]). Throws [AiKitException.SpeechModelUnavailable] when it cannot
+     * be downloaded, for example offline.
+     */
+    public suspend fun ensureSpeechModel(): File = withContext(Dispatchers.IO) {
+        speechLock.withLock {
+            val target = speechModelFile()
+            if (isSpeechModelInstalled()) return@withLock target
+            dir.mkdirs()
+            val url = config.speechModelUrl.ifBlank { AiKitConfig.DEFAULT_SPEECH_MODEL_URL }
+            // The published file is checked by size and SHA-256; a file of your own only by its header.
+            val published = url == AiKitConfig.DEFAULT_SPEECH_MODEL_URL
+            val temp = File(dir, "$SPEECH_MODEL_FILE.part")
+            var lastError: Exception? = null
+            repeat(config.downloadAttempts.coerceAtLeast(1)) { attempt ->
+                try {
+                    fetchSmall(url, temp)
+                    when {
+                        published && temp.length() != SPEECH_MODEL_SIZE ->
+                            throw IOException("Got ${temp.length()} bytes, expected $SPEECH_MODEL_SIZE")
+                        published && !ModelDownloader.sha256(temp).equals(SPEECH_MODEL_SHA256, ignoreCase = true) ->
+                            throw IOException("Checksum does not match")
+                        !ModelDownloader.looksLikeWhisperModel(temp) -> throw IOException("Not a whisper.cpp model file")
+                    }
+                    if (target.exists()) target.delete()
+                    if (!temp.renameTo(target)) throw IOException("Could not move the voice detector model into place")
+                    return@withLock target
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    temp.delete()
+                    throw e
+                } catch (e: Exception) {
+                    temp.delete()
+                    lastError = e
+                    if (attempt < config.downloadAttempts - 1) kotlinx.coroutines.delay(1_000L shl attempt)
+                }
+            }
+            throw AiKitException.SpeechModelUnavailable(
+                "The voice detector model could not be downloaded: ${lastError?.message}", lastError,
+            )
+        }
+    }
+
+    /** Installs the voice detector model from a file already on the phone (for example bundled in the app). */
+    public suspend fun installSpeechModel(source: File): File = withContext(Dispatchers.IO) {
+        speechLock.withLock {
+            if (!ModelDownloader.looksLikeWhisperModel(source)) {
+                throw AiKitException.SpeechModelUnavailable("${source.name} is not a whisper.cpp voice detector model")
+            }
+            dir.mkdirs()
+            val temp = File(dir, "$SPEECH_MODEL_FILE.import")
+            try {
+                source.inputStream().use { input -> temp.outputStream().use { input.copyTo(it) } }
+                val target = speechModelFile()
+                if (target.exists()) target.delete()
+                if (!temp.renameTo(target)) throw IOException("Could not move the voice detector model into place")
+                target
+            } finally {
+                temp.delete()
+            }
+        }
+    }
+
+    /** One plain GET into [target] (the file is small, so no resume). */
+    private fun fetchSmall(url: String, target: File) {
+        val conn = java.net.URL(url).openConnection() as java.net.HttpURLConnection
+        try {
+            conn.instanceFollowRedirects = true
+            conn.connectTimeout = 15_000
+            conn.readTimeout = 30_000
+            val code = conn.responseCode
+            if (code != java.net.HttpURLConnection.HTTP_OK) throw IOException("HTTP $code from server")
+            conn.inputStream.use { input -> target.outputStream().use { input.copyTo(it, bufferSize = 1 shl 16) } }
+        } finally {
+            conn.disconnect()
+        }
+    }
+
     /** Deletes [model] and any unfinished download of it. */
     public fun delete(model: WhisperModel): Boolean {
         ModelDownloader.partFileFor(fileFor(model)).delete()
@@ -284,5 +371,10 @@ public class ModelManager internal constructor(
 
     private companion object {
         const val SPACE_MARGIN_BYTES = 50L * 1024 * 1024
+
+        /** Silero VAD v5.1.2 converted for whisper.cpp (https://huggingface.co/ggml-org/whisper-vad). */
+        const val SPEECH_MODEL_FILE = "ggml-silero-v5.1.2.bin"
+        const val SPEECH_MODEL_SIZE = 885_098L
+        const val SPEECH_MODEL_SHA256 = "29940d98d42b91fbd05ce489f3ecf7c72f0a42f027e4875919a28fb4c04ea2cf"
     }
 }

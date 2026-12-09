@@ -8,21 +8,17 @@ Whisper speech recognition running on the phone, with word timings.
 | Module | What it is |
 | --- | --- |
 | `:ai-kit` | The SDK (Android library). Kotlin API plus whisper.cpp built with the NDK. |
-| `:sample` | A small test app: download (or import) a model, pick an audio or video file, transcribe. |
 | `:ai-kit-play` | Optional add-on: gets models through Google Play Asset Delivery. |
-| `:whisper_base` | Play asset pack (on-demand) holding `ggml-base-q5_1.bin`, used by `:sample`. |
+| `:whisper_base` | Play asset pack (on-demand) holding `ggml-base-q5_1.bin`, an example pack for apps. |
 | `third_party/whisper.cpp` | whisper.cpp v1.9.6 (MIT), vendored. See `VENDORED.md`. |
 
 ## Try it
 
 1. Open this folder in Android Studio and let Gradle sync. The NDK and CMake 3.22.1 are installed
    from the SDK Manager if missing. The first native build takes a few minutes.
-2. Run `:sample` on a real phone (arm64). In the app: tap Download model (57 MB) or just
-   pick an audio file and tap Transcribe, which downloads the model first. Pausing keeps the bytes
-   already downloaded. Without network, import `ggml-base-q5_1.bin` from
-   https://huggingface.co/ggerganov/whisper.cpp/tree/main by hand instead.
-
-The sample uses the base model. Change `WhisperModel.BASE` in `MainActivity` to try tiny or small.
+2. The SDK is used from VideoEditor (`../VideoEditor`, linked as an included build). Run that app
+   on a real phone (arm64) to try it. Without network, import `ggml-base-q5_1.bin` from
+   https://huggingface.co/ggerganov/whisper.cpp/tree/main by hand with `models.importModel`.
 
 ## Public API
 
@@ -54,8 +50,7 @@ aiKit.transcriber
 
 `Language.all` lists all 100 languages Whisper supports, each with `code`, `englishName` and
 `nativeName` (from the phone's locale data, for example "اردو"). `Language.AUTO` detects the language.
-`Language.allSortedByName` and `language.matches(query)` make a searchable picker easy; the sample
-app has one.
+`Language.allSortedByName` and `language.matches(query)` make a searchable picker easy.
 
 ### Audio formats
 
@@ -109,8 +104,7 @@ adb shell am instrument -w com.lowbyte.aikit.test/androidx.test.runner.AndroidJU
 
 `transcript.captions()` splits the words into readable subtitle lines (new line at sentence ends,
 pauses, or 42 characters; at most 5 s each). `transcript.toSrt()` and `transcript.toWebVtt()` give
-ready subtitle files. The sample app plays the picked video with Media3 ExoPlayer, shows the
-transcript as subtitles (a side-loaded SRT track), and can save the `.srt`.
+ready subtitle files (an app can side-load the SRT into Media3 ExoPlayer as a subtitle track).
 
 ### Speed and errors (week 5)
 
@@ -182,13 +176,13 @@ delivery.ensureInstalled().collect { state -> /* same ModelDownloadState values 
 model is stored once. When the app was not installed from Play (Android Studio runs, sideloaded
 APKs) it uses the HTTP download above instead.
 
-Test the Play path on a phone with bundletool's local testing:
+Test the Play path on a phone with bundletool's local testing, from the app that lists the pack:
 
 ```
-./gradlew :sample:bundleDebug
-bundletool build-apks --bundle=sample/build/outputs/bundle/debug/sample-debug.aab \
-    --output=sample.apks --local-testing --connected-device
-bundletool install-apks --apks=sample.apks
+./gradlew :app:bundleDebug
+bundletool build-apks --bundle=app/build/outputs/bundle/debug/app-debug.aab \
+    --output=app.apks --local-testing --connected-device
+bundletool install-apks --apks=app.apks
 ```
 
 A normal Run from Android Studio installs a plain APK, which takes the HTTP path.

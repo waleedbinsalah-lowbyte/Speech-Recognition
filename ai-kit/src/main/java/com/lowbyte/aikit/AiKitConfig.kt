@@ -10,12 +10,15 @@ package com.lowbyte.aikit
  *   point it at your own server (serving the same files) to host them yourself.
  * @param downloadAttempts how many times a download is tried in a row before giving up.
  *   The counter starts again whenever an attempt makes progress.
+ * @param speechModelUrl where [ModelManager.ensureSpeechModel] downloads the voice detector
+ *   model (Silero VAD for whisper.cpp, under 1 MB) from.
  */
 public data class AiKitConfig(
     val model: WhisperModel = WhisperModel.BASE,
     val threads: Int = 0,
     val modelBaseUrl: String = DEFAULT_MODEL_BASE_URL,
     val downloadAttempts: Int = 4,
+    val speechModelUrl: String = DEFAULT_SPEECH_MODEL_URL,
 ) {
     public companion object {
         /**
@@ -27,5 +30,8 @@ public data class AiKitConfig(
 
         public const val DEFAULT_MODEL_BASE_URL: String =
             "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/"
+
+        public const val DEFAULT_SPEECH_MODEL_URL: String =
+            "https://huggingface.co/ggml-org/whisper-vad/resolve/main/ggml-silero-v5.1.2.bin"
     }
 }

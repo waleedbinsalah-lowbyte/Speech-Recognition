@@ -9,6 +9,10 @@ package com.lowbyte.aikit
  *   Empty = any language.
  * @param checkLanguage when [language] is set, also listen for the spoken language and report
  *   a mismatch in [Transcript.languageCheck] (costs one extra short model pass).
+ * @param skipSilence skip the pieces (up to 30 s each) where the voice detector hears no speech:
+ *   faster on videos with long quiet or music-only parts, and Whisper cannot invent words there.
+ *   Needs the small voice detector model ([ModelManager.ensureSpeechModel], under 1 MB); it is
+ *   downloaded on first use, and without it nothing is skipped.
  */
 public data class TranscribeOptions(
     val language: Language = Language.AUTO,
@@ -16,4 +20,5 @@ public data class TranscribeOptions(
     val hint: String? = null,
     val languageCandidates: Set<Language> = emptySet(),
     val checkLanguage: Boolean = true,
+    val skipSilence: Boolean = true,
 )

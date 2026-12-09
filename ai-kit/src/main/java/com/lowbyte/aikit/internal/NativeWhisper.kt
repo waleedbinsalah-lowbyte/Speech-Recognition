@@ -44,4 +44,18 @@ internal object NativeWhisper {
     @JvmStatic external fun nativeLanguageCount(): Int
 
     @JvmStatic external fun nativeSystemInfo(): String
+
+    // Silero voice activity detection. Its handle is separate from the Whisper one.
+    @JvmStatic external fun nativeVadInit(modelPath: String, threads: Int): Long
+    @JvmStatic external fun nativeVadFree(handle: Long)
+
+    /** Speech parts of 16 kHz [samples] as start, end, start, end... in ms, or null on failure. */
+    @JvmStatic external fun nativeVadSegments(
+        handle: Long,
+        samples: FloatArray,
+        threshold: Float,
+        minSpeechMs: Int,
+        minSilenceMs: Int,
+        padMs: Int,
+    ): LongArray?
 }

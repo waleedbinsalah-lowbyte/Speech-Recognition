@@ -31,11 +31,20 @@ public class SpeechDetector internal constructor(
      * heard. Throws [AiKitException.SpeechModelUnavailable] when the voice detector model is
      * missing and cannot be downloaded, and [AiKitException.AudioUnreadable] for audio that
      * cannot be read (also a video without sound).
+     *
+     * [threshold] is how sure the detector must be that a moment is speech (0..1). Pass
+     * [ANY_SPEECH_THRESHOLD] when `hasSpeech = false` decides to skip transcription: the default
+     * misses short or noisy speech (for example a 2 s clip) that Whisper still hears.
      */
-    public suspend fun check(input: AudioInput, maxSeconds: Int = 60, fromMs: Long = 0): SpeechCheck {
+    public suspend fun check(
+        input: AudioInput,
+        maxSeconds: Int = 60,
+        fromMs: Long = 0,
+        threshold: Float = DEFAULT_THRESHOLD,
+    ): SpeechCheck {
         prepare()
         val samples = withContext(Dispatchers.IO) { readPart(input, fromMs.coerceAtLeast(0), maxSeconds.coerceAtLeast(1)) }
-        val segments = withContext(Dispatchers.Default) { engine.speech(samples) }
+        val segments = withContext(Dispatchers.Default) { engine.speech(samples, threshold) }
             .map { (it.first + fromMs) until (it.last + 1 + fromMs) }
         val speechMs = segments.sumOf { it.last + 1 - it.first }
         return SpeechCheck(
@@ -54,11 +63,11 @@ public class SpeechDetector internal constructor(
     }
 
     /**
-     * For the transcriber: true unless the detector is sure [samples] hold no speech. A lower
-     * threshold than [check] uses, so quiet or distant speech is never skipped.
+     * For the transcriber: true unless the detector is sure [samples] hold no speech. Uses
+     * [ANY_SPEECH_THRESHOLD], so quiet or distant speech is never skipped.
      */
     internal suspend fun mayHaveSpeech(samples: FloatArray): Boolean =
-        withContext(Dispatchers.Default) { engine.speech(samples, threshold = SKIP_THRESHOLD).isNotEmpty() }
+        withContext(Dispatchers.Default) { engine.speech(samples, threshold = ANY_SPEECH_THRESHOLD).isNotEmpty() }
 
     /** Loads the detector for the transcriber; false when it is not available (then nothing is skipped). */
     internal suspend fun tryPrepare(): Boolean = try {
@@ -101,8 +110,16 @@ public class SpeechDetector internal constructor(
     /** Thrown from the sample sink to stop decoding early. */
     private class Enough : RuntimeException(null, null, false, false)
 
-    private companion object {
-        const val RATE = 16_000
-        const val SKIP_THRESHOLD = 0.35f
+    public companion object {
+        private const val RATE = 16_000
+
+        /** The detector's usual threshold: [check] reports clear speech. */
+        public const val DEFAULT_THRESHOLD: Float = 0.5f
+
+        /**
+         * Lenient threshold, used where "no speech" skips work: the transcriber's silent pieces, and
+         * an app's quick check before transcribing. Quiet, distant or very short speech still counts.
+         */
+        public const val ANY_SPEECH_THRESHOLD: Float = 0.35f
     }
 }
